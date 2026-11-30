@@ -523,7 +523,7 @@ function renderProductImport(){
  const target=$("productImportRows");target.innerHTML="";
  productImportDraft.forEach((x,i)=>{
   const row=document.createElement("div");row.className="product-import-row";
-  row.innerHTML='<div class="product-import-detected"><span>المنتج رقم '+(i+1)+'</span><strong>'+esc(x.name)+'</strong><small>النص المقروء: '+esc(x.raw)+'</small></div><label>اسم المنتج<input data-pname="'+i+'" value="'+esc(x.name)+'" maxlength="120"></label><label>الثمن (قابل للتصحيح)<input data-pprice="'+i+'" type="number" min="0" step=".01" value="'+esc(x.price)+'"></label><button type="button" class="outline product-import-remove" data-premove="'+i+'">حذف هذا السطر</button><p class="muted product-import-stock-note">المخزون سيُسجّل بصفر، ويمكنك إدخال الكمية يدوياً بعد الاستيراد.</p>';
+  row.innerHTML='<div class="product-import-detected"><span>المنتج رقم '+(i+1)+' · ثقة القراءة: '+Math.round((Number(x.confidence)||0.5)*100)+'%</span><strong>'+esc(x.name)+'</strong><small>النص المقروء: '+esc(x.raw)+'</small></div><label>اسم المنتج<input data-pname="'+i+'" value="'+esc(x.name)+'" maxlength="120"></label><label>الثمن (قابل للتصحيح)<input data-pprice="'+i+'" type="number" min="0" step=".01" value="'+esc(x.price)+'"></label><button type="button" class="outline product-import-remove" data-premove="'+i+'">حذف هذا السطر</button><p class="muted product-import-stock-note">المخزون سيُسجّل بصفر، ويمكنك إدخال الكمية يدوياً بعد الاستيراد.</p>';
   target.append(row);
  });
  $("productImportCount").textContent=productImportDraft.length+" منتج للمراجعة";
@@ -621,32 +621,116 @@ async function scanProductTable(){
  }catch(e){status.textContent="تعذرت قراءة الملف: "+(e.message||"خطأ غير معروف");console.error("Product table OCR:",e)}
  finally{btn.disabled=false;btn.textContent="قراءة الجدول من جديد"}
 }
+function productImportNormalize(value){
+ return String(value||"").toLocaleLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g,"").replace(/[^\p{L}\p{N}]/gu,"");
+}
+function productImportNumber(value){
+ const s=String(value??"").replace(/[٠-٩]/g,d=>"٠١٢٣٤٥٦٧٨٩".indexOf(d)).replace(/[۰-۹]/g,d=>"۰۱۲۳۴۵۶۷۸۹".indexOf(d)).replace(/[٬،]/g,"").replace(/\s/g,"");
+ const m=s.match(/(?:^|[^\d])(\d{1,8}(?:[.,٫]\d{1,3})?)(?:$|[^\d])/);
+ if(!m)return null;const n=Number(m[1].replace(",",".").replace("٫","."));return Number.isFinite(n)&&n>=0?n:null;
+}
+function productImportRowsFromMatrix(matrix,sourceLabel){
+ const rows=(matrix||[]).map(r=>(Array.isArray(r)?r:[r]).map(v=>String(v??"").trim()));
+ const width=Math.max(0,...rows.map(r=>r.length));if(!width)return [];
+ const headerWords={name:["designation","designe","libelle","produit","product","article","اسم","المنتج","الصنف"],price:["prix","price","السعر","الثمن","ثمن","unitaire"],ignore:["quantite","quantity","qte","qty","total","montant","المجموع","الكمية"]};
+ let headerIndex=-1,nameCol=-1,priceCol=-1,qtyCols=new Set(),totalCols=new Set();
+ for(let ri=0;ri<Math.min(rows.length,15);ri++){
+  const tokens=rows[ri].map(productImportNormalize);
+  const n=tokens.findIndex(t=>headerWords.name.some(k=>t.includes(productImportNormalize(k))));
+  const p=tokens.findIndex(t=>headerWords.price.some(k=>t.includes(productImportNormalize(k)))&&!headerWords.ignore.some(k=>t.includes(productImportNormalize(k))));
+  if(n>=0&&p>=0&&n!==p){headerIndex=ri;nameCol=n;priceCol=p;tokens.forEach((t,i)=>{if(/quantite|quantity|qte|qty/.test(t))qtyCols.add(i);if(/total|montant/.test(t))totalCols.add(i)});break;}
+ }
+ if(headerIndex<0){
+  const sample=rows.slice(0,Math.min(rows.length,30));
+  const score=Array.from({length:width},(_,c)=>({c,numeric:sample.filter(r=>productImportNumber(r[c])!==null).length,words:sample.filter(r=>/[A-Za-zÀ-ÿ\u0600-\u06FF]/u.test(r[c]||"")).length}));
+  const price=score.filter(x=>x.numeric>=2).sort((a,b)=>b.numeric-a.numeric)[0];
+  const name=score.filter(x=>x.c!==(price?.c)).sort((a,b)=>b.words-a.words)[0];
+  if(price&&name&&name.words>0){nameCol=name.c;priceCol=price.c;}
+ }
+ if(nameCol<0||priceCol<0)return [];
+ const out=[],seen=new Set(),startAt=headerIndex>=0?headerIndex+1:0;
+ for(let ri=startAt;ri<rows.length;ri++){
+  const r=rows[ri],name=String(r[nameCol]||"").replace(/\s+/g," ").trim(),price=productImportNumber(r[priceCol]);
+  if(!name||name.length<2||price===null||!/[A-Za-zÀ-ÿ\u0600-\u06FF]/u.test(name))continue;
+  const key=productImportNormalize(name);if(!key||seen.has(key))continue;
+  if(/^(designation|produit|product|article|total|montant|اسم|المنتج|الثمن|السعر)$/.test(key))continue;
+  seen.add(key);
+  const confidence=(headerIndex>=0?0.92:0.68)+(name.length>2?0.03:0);
+  out.push({name,unit:"",price,stock:0,raw:r.filter(Boolean).join(" | "),confidence:Math.min(.98,confidence),source:sourceLabel||"table"});
+ }
+ return out;
+}
+async function productImportReadOffice(file){
+ const ext=file.name.toLowerCase().split(".").pop();
+ if(ext==="csv"||file.type==="text/csv"){
+  const raw=await file.text(),lines=raw.replace(/^\uFEFF/,"").split(/\r?\n/).filter(Boolean);
+  const delimiter=[",",";","\t","|"].sort((a,b)=>lines.slice(0,5).reduce((n,l)=>n+(l.split(a).length-1),0)-lines.slice(0,5).reduce((n,l)=>n+(l.split(b).length-1),0)).pop();
+  return lines.map(line=>{const out=[];let cell="",quoted=false;for(let i=0;i<line.length;i++){const ch=line[i];if(ch==='"'&&line[i+1]==='"'&&quoted){cell+='"';i++}else if(ch==='"')quoted=!quoted;else if(ch===delimiter&&!quoted){out.push(cell);cell=""}else cell+=ch}out.push(cell);return out});
+ }
+ if(["xlsx","xls","ods"].includes(ext)){
+  await invoiceLoadScript("https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js","XLSX");
+  const wb=XLSX.read(await file.arrayBuffer(),{type:"array",cellDates:false});
+  const matrix=[];for(const sheetName of wb.SheetNames.slice(0,5)){const sheet=wb.Sheets[sheetName];matrix.push(...XLSX.utils.sheet_to_json(sheet,{header:1,raw:false,defval:""}));}
+  return matrix;
+ }
+ if(ext==="docx"){
+  await invoiceLoadScript("https://cdn.jsdelivr.net/npm/mammoth@1.8.0/mammoth.browser.min.js","mammoth");
+  const result=await mammoth.extractRawText({arrayBuffer:await file.arrayBuffer()});
+  return (result.value||"").split(/\r?\n/).filter(Boolean).map(line=>line.split(/\t+|\s{2,}|\s*[|;؛]\s*/).filter(Boolean));
+ }
+ throw new Error("نوع الملف غير مدعوم. استعمل صورة أو PDF أو Excel أو CSV أو Word بصيغة DOCX.");
+}
 async function scanProductTable(){
  const btn=$("scanProductsBtn"),status=$("productImportStatus"),file=$("productImportFile").files[0];
- if(!file){status.textContent="اختار صورة أو ملف PDF أولاً.";return toast("اختار صورة أو PDF أولاً")}
- if(file.size>12*1024*1024){status.textContent="الملف كبير؛ الحد الأقصى 12 MB.";return toast("الحد الأقصى 12 MB")}
- btn.disabled=true;btn.textContent="جاري القراءة...";
+ if(!file){status.textContent="اختار ملفاً أولاً.";return toast("اختار ملفاً أولاً")}
+ if(file.size>20*1024*1024){status.textContent="الحد الأقصى 20 MB.";return toast("الحد الأقصى 20 MB")}
+ btn.disabled=true;btn.textContent="جاري التحليل...";
  try{
-  status.textContent="تحميل محرك القراءة...";
-  const worker=await invoiceWorker("productImportStatus");let text="";const ocrLines=[];
-  const addOcrResult=result=>{
-   const d=result&&result.data;if(!d)return;
-   if(Array.isArray(d.lines)){for(const line of d.lines){if(line.text)text+="\n"+line.text;if(Array.isArray(line.words))ocrLines.push(line)}}
-   else text+="\n"+(d.text||"");
-  };
-  if(file.type==="application/pdf"||file.name.toLowerCase().endsWith(".pdf")){
+  productImportDraft=[];let rows=[],source=file.name.toLowerCase().split(".").pop();
+  const ext=source;
+  if(["xlsx","xls","ods","csv","docx"].includes(ext)){
+   status.textContent="قراءة بنية الملف واكتشاف أعمدة الاسم والثمن...";
+   const matrix=await productImportReadOffice(file);
+   rows=productImportRowsFromMatrix(matrix,ext.toUpperCase());
+  }else if(ext==="pdf"||file.type==="application/pdf"){
+   status.textContent="فحص النص الأصلي داخل PDF...";
    await invoiceLoadScript("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js","pdfjsLib");
-   const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),disableWorker:true}).promise,pages=Math.min(pdf.numPages,10);
-   for(let n=1;n<=pages;n++){status.textContent="قراءة الصفحة "+n+" من "+pages;const page=await pdf.getPage(n),vp=page.getViewport({scale:2}),canvas=document.createElement("canvas"),ctx=canvas.getContext("2d");canvas.width=vp.width;canvas.height=vp.height;await page.render({canvasContext:ctx,viewport:vp}).promise;addOcrResult(await worker.recognize(canvas));canvas.width=canvas.height=1}
-   if(pdf.numPages>10)toast("تمت قراءة أول 10 صفحات فقط");
-  }else{addOcrResult(await worker.recognize(file))}
-  $("productImportColumnMapping")?.classList.add("hidden");
-  productImportDraft=productImportAutoExtract(ocrLines);
-  if(!productImportDraft.length)productImportDraft=productImportParse(text,ocrLines);
+   const pdf=await pdfjsLib.getDocument({data:await file.arrayBuffer(),disableWorker:true}).promise;
+   const matrix=[];
+   for(let n=1;n<=Math.min(pdf.numPages,20);n++){
+    status.textContent="تحليل الصفحة "+n+" من "+Math.min(pdf.numPages,20);
+    const page=await pdf.getPage(n),content=await page.getTextContent(),items=content.items.filter(x=>x.str&&x.str.trim());
+    const lines=new Map();
+    for(const item of items){const y=Math.round(item.transform?.[5]||0),key=String(y);if(!lines.has(key))lines.set(key,[]);lines.get(key).push({x:item.transform?.[4]||0,text:item.str})}
+    for(const line of [...lines.values()].sort((a,b)=>b[0].x-a[0].x)){line.sort((a,b)=>a.x-b.x);matrix.push(line.map(x=>x.text))}
+   }
+   rows=productImportRowsFromMatrix(matrix,"PDF text");
+   if(!rows.length){
+    status.textContent="PDF مصوّر: تشغيل OCR على الصفحات...";
+    const worker=await invoiceWorker("productImportStatus"),ocrLines=[],textParts=[];
+    for(let n=1;n<=Math.min(pdf.numPages,10);n++){
+     const page=await pdf.getPage(n),vp=page.getViewport({scale:2}),canvas=document.createElement("canvas");canvas.width=vp.width;canvas.height=vp.height;
+     await page.render({canvasContext:canvas.getContext("2d"),viewport:vp}).promise;
+     const result=await worker.recognize(productImportPreprocess(canvas)),d=result.data||{};textParts.push(d.text||"");if(Array.isArray(d.lines))ocrLines.push(...d.lines);canvas.width=canvas.height=1;
+    }
+    rows=productImportAutoExtract(ocrLines).map(x=>({...x,confidence:.55,source:"PDF OCR"}));
+    if(!rows.length)rows=productImportParse(textParts.join("\n"),ocrLines).map(x=>({...x,confidence:.4,source:"PDF OCR"}));
+   }
+  }else if(file.type.startsWith("image/")||/\.(png|jpe?g|webp|bmp|tiff?)$/i.test(file.name)){
+   status.textContent="تحسين الصورة وتشغيل OCR...";
+   const worker=await invoiceWorker("productImportStatus"),bitmap=await createImageBitmap(file);
+   const result=await worker.recognize(productImportPreprocess(bitmap));bitmap.close?.();
+   const d=result.data||{},ocrLines=Array.isArray(d.lines)?d.lines:[];
+   rows=productImportAutoExtract(ocrLines).map(x=>({...x,confidence:.58,source:"OCR"}));
+   if(!rows.length)rows=productImportParse(d.text||"",ocrLines).map(x=>({...x,confidence:.4,source:"OCR"}));
+   if(!rows.length&&productImportSetupColumns(ocrLines))return;
+  }else throw new Error("هذا النوع غير مدعوم حالياً. استعمل صورة أو PDF أو Excel أو CSV أو DOCX.");
+  productImportDraft=rows.slice(0,300);
   renderProductImport();
-  status.textContent=productImportDraft.length?"تم استخراج "+productImportDraft.length+" منتج تلقائياً (الاسم وثمن الوحدة فقط). راجع النتائج وصححها قبل الحفظ؛ المخزون سيبقى صفراً.":"لم نتعرف على صفوف واضحة. جرّب صورة مستقيمة وواضحة يظهر فيها الجدول كاملاً.";
- }catch(e){status.textContent="تعذرت قراءة الملف: "+(e.message||"خطأ غير معروف");console.error("Product table OCR:",e)}
- finally{btn.disabled=false;btn.textContent="قراءة الجدول من جديد"}
+  const uncertain=rows.filter(x=>(x.confidence||0)<.7).length;
+  status.textContent=rows.length?"تم استخراج "+rows.length+" منتجاً. "+(uncertain?uncertain+" سطر يحتاج مراجعة دقيقة. ":"")+"راجع وصحح الأسماء والأثمنة قبل الحفظ؛ المخزون سيبقى صفراً.":"لم يتم العثور على صفوف مؤكدة. لم يتم حفظ أي شيء؛ جرّب ملفاً أوضح أو استخدم تحديد الأعمدة اليدوي.";
+ }catch(e){status.textContent="تعذرت قراءة الملف: "+(e.message||"خطأ غير معروف");console.error("Smart product import:",e)}
+ finally{btn.disabled=false;btn.textContent="تحليل الملف من جديد"}
 }
 $("productImportFile").addEventListener("change",()=>{$("productImportStatus").textContent=$("productImportFile").files[0]?"تم اختيار الملف: "+$("productImportFile").files[0].name+" — اضغط على قراءة الجدول.":"لم يتم اختيار ملف."});
 $("scanProductsBtn").addEventListener("click",scanProductTable);

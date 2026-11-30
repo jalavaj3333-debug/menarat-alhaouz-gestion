@@ -315,12 +315,14 @@ async function editProduct(id){
   if(unit===null)return;
   const priceText=prompt("ثمن البيع",String(product.prix??0));
   if(priceText===null)return;
+  const stockText=prompt("الكمية الحالية بالمخزون",String(product.stock??0));
+  if(stockText===null)return;
   const supplier=prompt("المورد (اختياري)",product.fournisseur||"");
   if(supplier===null)return;
-  const price=Number(priceText);
-  if(!name.trim()||!Number.isFinite(price)||price<0)return toast("تأكد من اسم المنتج والثمن");
+  const price=Number(priceText), stock=Number(stockText);
+  if(!name.trim()||!Number.isFinite(price)||price<0||!Number.isFinite(stock)||stock<0)return toast("تأكد من الاسم والثمن والكمية؛ المخزون لا يمكن أن يكون سالباً");
   try{
-    await api("/admin/products/"+encodeURIComponent(id),{method:"PUT",body:JSON.stringify({name:name.trim(),unit,price,supplier_name:supplier})});
+    await api("/admin/products/"+encodeURIComponent(id),{method:"PUT",body:JSON.stringify({name:name.trim(),unit,price,stock,supplier_name:supplier})});
     await loadState();
     toast("تم تعديل المنتج بنجاح");
   }catch(err){toast(err.message)}

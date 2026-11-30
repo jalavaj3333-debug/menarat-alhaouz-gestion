@@ -30,10 +30,10 @@ const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<"
 async function api(path, options={}) {
   const response = await fetch(API+path,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(options.headers||{})},...options});
   const payload = await response.json().catch(()=>({error:"Réponse serveur invalide"}));
-  if(!response.ok) throw new Error(payload.error || "حدث خطأ في الاتصال");
+  if(!response.ok) throw new Error((payload.error || "حدث خطأ في الاتصال") + (payload.requestId ? " — رقم التتبع: " + payload.requestId : ""));
   return payload;
 }
-function toast(message){const el=$("toast");el.textContent=message;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),2800)}
+function toast(message){const el=$("toast");el.textContent=message;el.classList.add("show");setTimeout(()=>el.classList.remove("show"),10000)}
 function isAdmin(){return state.user?.role==="admin"}
 function setRoleUI(){document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",!isAdmin()));$("userName").textContent=state.user?.displayName||"";$("userRole").textContent=isAdmin()?"مدير النظام":"موظف";$("saleType").querySelector('option[value="achat"]').hidden=!isAdmin()}
 function showLogin(){ $("loginView").classList.remove("hidden");$("appView").classList.add("hidden") }

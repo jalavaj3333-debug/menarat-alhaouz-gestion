@@ -473,8 +473,16 @@ async function handle(request, env) {
       if (resource === "products") {
         const price = Number(data.price), stock = Number(data.stock ?? data.opening_stock ?? 0);
         if (!Number.isFinite(price) || price < 0 || !Number.isFinite(stock) || stock < 0) return json({ error: "Invalid price or stock" }, 400);
+        const unit = clean(data.unit,20), supplierName = clean(data.supplier_name,120);
+        const existing = await env.DB.prepare("SELECT id,active FROM products WHERE name=? COLLATE NOCASE").bind(name).first();
+        if (existing?.active === 1) return json({ error: "هذا المنتج مسجل من قبل. استعمل تعديل المنتج بدل إضافته مرة أخرى." }, 409);
+        if (existing) {
+          await env.DB.prepare("UPDATE products SET unit=?,price=?,opening_stock=?,current_stock=?,supplier_name=?,active=1 WHERE id=? AND active=0")
+            .bind(unit,price,stock,stock,supplierName,existing.id).run();
+          return json({ ok:true, id:existing.id, restored:true }, 200);
+        }
         await env.DB.prepare("INSERT INTO products(id,name,unit,price,opening_stock,current_stock,supplier_name) VALUES(?,?,?,?,?,?,?)")
-          .bind(newId,name,clean(data.unit,20),price,stock,stock,clean(data.supplier_name,120)).run();
+          .bind(newId,name,unit,price,stock,stock,supplierName).run();
       } else if (resource === "employees") {
         const email = clean(data.email, 190).toLowerCase();
         const password = typeof data.password === "string" ? data.password : "";

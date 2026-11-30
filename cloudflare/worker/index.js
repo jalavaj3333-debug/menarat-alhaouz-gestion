@@ -555,16 +555,26 @@ async function handle(request, env) {
 
 export default {
   async fetch(request, env) {
+    const requestId = crypto.randomUUID();
+    const requestPath = new URL(request.url).pathname;
     try {
       const response = await handle(request, env);
       const headers = new Headers(response.headers);
+      headers.set("x-menarat-request-id", requestId);
       for (const [key, value] of Object.entries(corsHeaders(request, env))) headers.set(key, value);
       return new Response(response.body, { status: response.status, headers });
     } catch (error) {
-      if (error?.message === "Invalid JSON body") return json({ error: "Invalid JSON body" }, 400);
-      if (error?.message === "Request body too large") return json({ error: "Request body too large" }, 413);
-      console.error("Menarat API error:", error);
-      return json({ error: "Internal server error" }, 500);
+      if (error?.message === "Invalid JSON body") return json({ error: "Invalid JSON body", requestId }, 400);
+      if (error?.message === "Request body too large") return json({ error: "Request body too large", requestId }, 413);
+      console.error("Menarat API request failed", {
+        requestId,
+        path: requestPath,
+        method: request.method,
+        errorName: error?.name || "Error",
+        errorMessage: error?.message || String(error),
+        stack: error?.stack || ""
+      });
+      return json({ error: "Internal server error", requestId }, 500);
     }
   }
 };

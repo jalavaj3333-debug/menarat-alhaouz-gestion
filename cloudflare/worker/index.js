@@ -586,6 +586,28 @@ async function handle(request, env) {
       }
       return json({ ok: true, id: newId }, 201);
     }
+    if (request.method === "PUT" && resource === "employees" && id) {
+      const data = await body(request);
+      const name = clean(data.name, 120);
+      if (!name) return json({ error: "اسم الموظف مطلوب" }, 400);
+      const employee = await env.DB.prepare("SELECT user_id FROM employees WHERE id=? AND active=1").bind(id).first();
+      if (!employee) return json({ error: "الموظف غير موجود" }, 404);
+      const statements = [
+        env.DB.prepare("UPDATE employees SET name=? WHERE id=? AND active=1").bind(name, id)
+      ];
+      if (employee.user_id) {
+        statements.push(env.DB.prepare("UPDATE users SET display_name=?,updated_at=datetime('now') WHERE id=? AND active=1").bind(name, employee.user_id));
+      }
+      await env.DB.batch(statements);
+      return json({ ok: true });
+    }
+    if (request.method === "PUT" && resource === "suppliers" && id) {
+      const data = await body(request);
+      const name = clean(data.name, 120), phone = clean(data.phone, 40);
+      if (!name) return json({ error: "اسم المورد مطلوب" }, 400);
+      const result = await env.DB.prepare("UPDATE suppliers SET name=?,phone=? WHERE id=? AND active=1").bind(name, phone, id).run();
+      return Number(result.meta?.changes || 0) === 1 ? json({ ok: true }) : json({ error: "المورد غير موجود" }, 404);
+    }
     if (request.method === "PUT" && resource === "customers" && id) {
       const data = await body(request);
       const name = clean(data.name, 120), phone = clean(data.phone, 40), address = clean(data.address, 240), notes = clean(data.notes, 500);

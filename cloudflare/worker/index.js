@@ -281,6 +281,82 @@ async function handle(request, env) {
     const result = await env.DB.prepare("UPDATE debts SET active=0 WHERE id=? AND active=1").bind(id).run();
     return Number(result.meta?.changes || 0) === 1 ? json({ ok: true }) : json({ error: "الدين غير موجود" }, 404);
   }
+  if (path.startsWith("/api/invoices/") && request.method === "PUT") {
+    if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
+    if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);
+    const id = path.split("/").filter(Boolean)[2] || "";
+    if (!id) return json({ error: "رقم العملية غير صحيح" }, 400);
+    const data = await body(request);
+    const date = clean(data.date, 10), zone = clean(data.zone || "", 120);
+    const employeeName = clean(data.employeeName || "", 120);
+    const supplier = clean(data.supplier || "", 120);
+    const customer = clean(data.customer || "", 120);
+    const payment = clean(data.payment || "-", 40);
+    if (!validDate(date) || !Array.isArray(data.lines) || data.lines.length < 1 || data.lines.length > 100) {
+      return json({ error: "تأكد من التاريخ وتفاصيل العملية" }, 400);
+    }
+    const invoice = await env.DB.prepare("SELECT * FROM invoices WHERE id=? AND deleted_at IS NULL").bind(id).first();
+    if (!invoice) return json({ error: "العملية غير موجودة أو سبق حذفها" }, 404);
+    if (invoice.type === "achat" && !supplier) return json({ error: "اسم المورد مطلوب" }, 400);
+    const oldResult = await env.DB.prepare("SELECT product_name,unit,quantity,unit_price FROM invoice_lines WHERE invoice_id=?").bind(id).all();
+    const oldLines = oldResult.results || [];
+    if (!oldLines.length) return json({ error: "لا توجد تفاصيل للعملية" }, 409);
+    const normalized = data.lines.map(line => ({
+      name: clean(line.product, 120), quantity: Number(line.quantity), price: Number(line.price)
+    }));
+    if (normalized.some(line => !line.name || !Number.isFinite(line.quantity) || line.quantity <= 0 ||
+      !Number.isFinite(line.price) || line.price < 0 || line.quantity > 100000000 || line.price > 100000000)) {
+      return json({ error: "راجع المنتجات والكميات والأثمنة" }, 400);
+    }
+    const names = [...new Set([...oldLines.map(x => String(x.product_name).toLocaleLowerCase("en")), ...normalized.map(x => x.name.toLocaleLowerCase("en"))])];
+    const marks = names.map(() => "?").join(",");
+    const found = await env.DB.prepare("SELECT id,name,unit,current_stock FROM products WHERE active=1 AND lower(name) IN ("+marks+")").bind(...names).all();
+    const productMap = new Map((found.results || []).map(p => [String(p.name).toLocaleLowerCase("en"), p]));
+    for (const line of normalized) if (!productMap.has(line.name.toLocaleLowerCase("en"))) return json({ error: "المنتج غير موجود أو غير مفعل: " + line.name }, 400);
+    const deltas = new Map();
+    for (const line of oldLines) {
+      const key=String(line.product_name).toLocaleLowerCase("en");
+      deltas.set(key,(deltas.get(key)||0)+(invoice.type==="vente"?Number(line.quantity):-Number(line.quantity)));
+    }
+    for (const line of normalized) {
+      const key=line.name.toLocaleLowerCase("en");
+      deltas.set(key,(deltas.get(key)||0)+(invoice.type==="vente"?-line.quantity:line.quantity));
+    }
+    for (const [key,delta] of deltas) {
+      const product=productMap.get(key);
+      if (!product) return json({ error: "تعذر العثور على منتج مرتبط بالعملية: "+key },409);
+      if (Number(product.current_stock)+delta < -0.000001) {
+        return json({ error: "المخزون غير كافٍ لإتمام التعديل للمنتج: "+product.name },409);
+      }
+    }
+    const newLines = normalized.map(line => {
+      const product=productMap.get(line.name.toLocaleLowerCase("en"));
+      return { name: product.name, unit: product.unit || "", quantity: line.quantity, price: line.price, total: line.quantity*line.price };
+    });
+    const before = { date:invoice.operation_date, employee:invoice.employee_name, supplier:invoice.supplier_name, zone:invoice.zone_name, customer:invoice.customer_name, payment:invoice.payment_status, lines:oldLines };
+    const after = { date, employee:employeeName, supplier:invoice.type==="achat"?supplier:"", zone, customer:invoice.type==="vente"?customer:"", payment, lines:newLines };
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS invoice_edit_history (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, editor_user_id TEXT NOT NULL, edited_at TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL)").run();
+    const editId=crypto.randomUUID(), editedAt=new Date().toISOString();
+    const statements = [
+      env.DB.prepare("UPDATE invoices SET operation_date=?,month_key=?,employee_name=?,supplier_name=?,zone_name=?,customer_name=?,payment_status=? WHERE id=? AND deleted_at IS NULL")
+        .bind(date,date.slice(0,7),employeeName,after.supplier,zone,after.customer,payment,id),
+      env.DB.prepare("DELETE FROM invoice_lines WHERE invoice_id=? AND EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
+        .bind(id,id)
+    ];
+    for (const [key,delta] of deltas) {
+      if (Math.abs(delta)<0.0000001) continue;
+      const product=productMap.get(key);
+      statements.push(env.DB.prepare("UPDATE products SET current_stock=current_stock+? WHERE id=? AND active=1 AND current_stock+?>=-0.000001 AND EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
+        .bind(delta,product.id,delta,id));
+    }
+    for (const line of newLines) statements.push(env.DB.prepare("INSERT INTO invoice_lines(id,invoice_id,product_name,unit,quantity,unit_price,line_total) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
+      .bind(crypto.randomUUID(),id,line.name,line.unit,line.quantity,line.price,line.total,id));
+    statements.push(env.DB.prepare("INSERT INTO invoice_edit_history(id,invoice_id,editor_user_id,edited_at,before_json,after_json) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
+      .bind(editId,id,user.id,editedAt,JSON.stringify(before),JSON.stringify(after),id));
+    await env.DB.batch(statements);
+    return json({ ok:true, adjustedProducts:deltas.size, auditId:editId });
+  }
+
   if (path.startsWith("/api/invoices/") && request.method === "DELETE") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
     if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);

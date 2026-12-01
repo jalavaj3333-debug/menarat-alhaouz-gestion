@@ -178,6 +178,7 @@ async function handle(request, env) {
 
   if (path === "/api/backup" && request.method === "GET") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS invoice_edit_history (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, editor_user_id TEXT NOT NULL, edited_at TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL)").run();
     const names = ["products","employees","zones","suppliers","invoices","invoice_lines","invoice_edit_history","customers","expenses","debts","debt_payments","cash_transactions"];
     const tables = {};
     for (const name of names) {

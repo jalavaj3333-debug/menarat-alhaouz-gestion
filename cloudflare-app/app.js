@@ -220,6 +220,34 @@ function renderCash(){
   return '<tr><td>'+esc(x.date)+'</td><td>'+label+'</td><td>'+esc(x.category||"—")+'</td><td>'+esc(x.description||"—")+'</td><td><strong>'+amount+'</strong></td><td>'+esc(x.created_by)+'</td><td><button class="danger" data-delete-cash="'+esc(x.id)+'">حذف</button></td></tr>';
  }));
 }
+async function editInvoice(id){
+ if(!isAdmin())return toast("التعديل متاح للمدير فقط");
+ const rows=(state.data.operations||[]).filter(x=>String(x.factureId)===String(id));
+ if(!rows.length)return toast("العملية غير موجودة");
+ const first=rows[0], ref=first.invoiceRef||id, type=first.type==="achat"?"الشراء":"البيع";
+ const ask=(label,value)=>prompt(label,value??"");
+ const date=ask("تاريخ "+type,first.date);if(date===null)return;
+ const zone=ask("المنطقة",first.zone||"");if(zone===null)return;
+ const employeeName=ask("اسم الموظف",first.employe||"");if(employeeName===null)return;
+ const supplier=first.type==="achat"?ask("اسم المورد",first.fournisseur||""):(first.fournisseur||"");
+ if(supplier===null)return;
+ const customer=first.type==="vente"?ask("اسم الزبون",first.customer||""):(first.customer||"");
+ if(customer===null)return;
+ const payment=ask("حالة الأداء",first.paiement||"-");if(payment===null)return;
+ const lines=[];
+ for(let i=0;i<rows.length;i++){
+  const row=rows[i];
+  const product=ask("المنتج في السطر "+(i+1),row.produit);if(product===null)return;
+  const quantityText=ask("الكمية — "+product,row.quantite);if(quantityText===null)return;
+  const priceText=ask("ثمن الوحدة — "+product,row.prix);if(priceText===null)return;
+  lines.push({product,quantity:Number(quantityText),price:Number(priceText)});
+ }
+ if(!confirm("تأكيد تعديل العملية "+ref+"؟ سيتم إعادة حساب المخزون تلقائياً وتسجيل التعديل في سجل المراجعة."))return;
+ try{
+  await api("/invoices/"+encodeURIComponent(id),{method:"PUT",body:JSON.stringify({date,zone,employeeName,supplier,customer,payment,lines})});
+  await loadState();toast("تم تعديل العملية وتصحيح المخزون بنجاح");
+ }catch(e){toast(e.message)}
+}
 async function deleteInvoice(id){
  const invoice=(state.data.operations||[]).find(x=>String(x.factureId)===String(id));
  if(!invoice)return toast("العملية غير موجودة");
@@ -281,7 +309,7 @@ function renderHistory(){
   $("historyTable").innerHTML=table(["التاريخ","رقم الفاتورة","النوع","الزبون","الموظف / المورد","المنطقة","المنتج","الكمية","المجموع",...(isAdmin()?["الإجراء"]:[])],ops.map(x=>{
     const first=!shownInvoices.has(String(x.factureId));
     shownInvoices.add(String(x.factureId));
-    const action=isAdmin()&&first?'<button class="danger" data-delete-invoice="'+esc(x.factureId)+'">حذف العملية</button>':(isAdmin()?"—":"");
+    const action=isAdmin()&&first?'<button class="outline" data-edit-invoice="'+esc(x.factureId)+'">تعديل</button> <button class="danger" data-delete-invoice="'+esc(x.factureId)+'">حذف العملية</button>':(isAdmin()?"—":"");
     return '<tr><td>'+esc(x.date)+'</td><td>'+esc(x.invoiceRef||x.factureId)+'</td><td><span class="pill '+(x.type==="achat"?"buy":"")+'">'+(x.type==="achat"?"شراء":"بيع")+'</span></td><td>'+esc(x.customer||"—")+'</td><td>'+esc(x.employe||x.fournisseur||"—")+'</td><td>'+esc(x.zone||"—")+'</td><td>'+esc(x.produit)+'</td><td>'+esc(x.quantite)+'</td><td>'+money(x.total)+'</td>'+(isAdmin()?'<td>'+action+'</td>':"")+'</tr>';
   }));
 }
@@ -372,7 +400,7 @@ $("downloadBackupBtn")?.addEventListener("click",async()=>{
 });
 $("markAllNotificationsRead")?.addEventListener("click",()=>{const stored=readNotificationState();for(const item of buildNotifications())if(!stored.read.includes(item.id))stored.read.push(item.id);saveNotificationState(stored);renderNotifications();toast("تم تعليم جميع الإشعارات كمقروءة")});
 document.querySelectorAll("[data-notification-filter]").forEach(btn=>btn.addEventListener("click",()=>{notificationFilter=btn.dataset.notificationFilter;document.querySelectorAll("[data-notification-filter]").forEach(x=>x.classList.toggle("active",x===btn));renderNotifications()}));
-document.addEventListener("click",e=>{const notifRead=e.target.closest("[data-notification-read]");if(notifRead)updateNotificationState(notifRead.dataset.notificationRead,"read");const notifDismiss=e.target.closest("[data-notification-dismiss]");if(notifDismiss)updateNotificationState(notifDismiss.dataset.notificationDismiss,"dismiss");const notifGo=e.target.closest("[data-notification-go]");if(notifGo){const item=buildNotifications().find(x=>x.action===notifGo.dataset.notificationGo&&x.id);if(item)updateNotificationState(item.id,"read");go(notifGo.dataset.notificationGo)}const customerEdit=e.target.closest("[data-edit-customer]");if(customerEdit)editCustomer(customerEdit.dataset.editCustomer);const pay=e.target.closest("[data-debt-pay]");if(pay)addDebtPayment(pay.dataset.debtPay);const debt=e.target.closest("[data-debt-delete]");if(debt)deleteDebt(debt.dataset.debtDelete);const invoiceDelete=e.target.closest("[data-delete-invoice]");if(invoiceDelete)deleteInvoice(invoiceDelete.dataset.deleteInvoice);const expense=e.target.closest("[data-delete-expense]");if(expense)deleteExpense(expense.dataset.deleteExpense);const cash=e.target.closest("[data-delete-cash]");if(cash)deleteCashMovement(cash.dataset.deleteCash);const b=e.target.closest("[data-go]");if(b)go(b.dataset.go);const edit=e.target.closest("[data-edit-product]");if(edit)editProduct(edit.dataset.editProduct);const del=e.target.closest("[data-delete]");if(del)deleteItem(del)});
+document.addEventListener("click",e=>{const notifRead=e.target.closest("[data-notification-read]");if(notifRead)updateNotificationState(notifRead.dataset.notificationRead,"read");const notifDismiss=e.target.closest("[data-notification-dismiss]");if(notifDismiss)updateNotificationState(notifDismiss.dataset.notificationDismiss,"dismiss");const notifGo=e.target.closest("[data-notification-go]");if(notifGo){const item=buildNotifications().find(x=>x.action===notifGo.dataset.notificationGo&&x.id);if(item)updateNotificationState(item.id,"read");go(notifGo.dataset.notificationGo)}const customerEdit=e.target.closest("[data-edit-customer]");if(customerEdit)editCustomer(customerEdit.dataset.editCustomer);const pay=e.target.closest("[data-debt-pay]");if(pay)addDebtPayment(pay.dataset.debtPay);const debt=e.target.closest("[data-debt-delete]");if(debt)deleteDebt(debt.dataset.debtDelete);const invoiceEdit=e.target.closest("[data-edit-invoice]");if(invoiceEdit)editInvoice(invoiceEdit.dataset.editInvoice);const invoiceDelete=e.target.closest("[data-delete-invoice]");if(invoiceDelete)deleteInvoice(invoiceDelete.dataset.deleteInvoice);const expense=e.target.closest("[data-delete-expense]");if(expense)deleteExpense(expense.dataset.deleteExpense);const cash=e.target.closest("[data-delete-cash]");if(cash)deleteCashMovement(cash.dataset.deleteCash);const b=e.target.closest("[data-go]");if(b)go(b.dataset.go);const edit=e.target.closest("[data-edit-product]");if(edit)editProduct(edit.dataset.editProduct);const del=e.target.closest("[data-delete]");if(del)deleteItem(del)});
 function exportHistoryCSV(){
   const rows=[["التاريخ","رقم الفاتورة","النوع","الموظف","المورد","المنطقة","المنتج","الوحدة","الكمية","ثمن الوحدة","المجموع","الأداء"]];
   const operations=[...getFilteredOperations()].sort((a,b)=>String(a.date).localeCompare(String(b.date)));

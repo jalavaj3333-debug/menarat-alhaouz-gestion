@@ -178,7 +178,7 @@ async function handle(request, env) {
 
   if (path === "/api/backup" && request.method === "GET") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
-    const names = ["products","employees","zones","suppliers","invoices","invoice_lines","customers","expenses","debts","debt_payments","cash_transactions"];
+    const names = ["products","employees","zones","suppliers","invoices","invoice_lines","invoice_edit_history","customers","expenses","debts","debt_payments","cash_transactions"];
     const tables = {};
     for (const name of names) {
       const result = await env.DB.prepare("SELECT * FROM " + name).all();
@@ -310,9 +310,9 @@ async function handle(request, env) {
     }
     const names = [...new Set([...oldLines.map(x => String(x.product_name).toLocaleLowerCase("en")), ...normalized.map(x => x.name.toLocaleLowerCase("en"))])];
     const marks = names.map(() => "?").join(",");
-    const found = await env.DB.prepare("SELECT id,name,unit,current_stock FROM products WHERE active=1 AND lower(name) IN ("+marks+")").bind(...names).all();
+    const found = await env.DB.prepare("SELECT id,name,unit,current_stock,active FROM products WHERE lower(name) IN ("+marks+")").bind(...names).all();
     const productMap = new Map((found.results || []).map(p => [String(p.name).toLocaleLowerCase("en"), p]));
-    for (const line of normalized) if (!productMap.has(line.name.toLocaleLowerCase("en"))) return json({ error: "المنتج غير موجود أو غير مفعل: " + line.name }, 400);
+    for (const line of normalized) { const product=productMap.get(line.name.toLocaleLowerCase("en")); const wasUsed=oldLines.some(old=>String(old.product_name).toLocaleLowerCase("en")===line.name.toLocaleLowerCase("en")); if (!product || (!Number(product.active) && !wasUsed)) return json({ error: "المنتج غير موجود أو غير مفعل: " + line.name }, 400); }
     const deltas = new Map();
     for (const line of oldLines) {
       const key=String(line.product_name).toLocaleLowerCase("en");
@@ -346,7 +346,7 @@ async function handle(request, env) {
     for (const [key,delta] of deltas) {
       if (Math.abs(delta)<0.0000001) continue;
       const product=productMap.get(key);
-      statements.push(env.DB.prepare("UPDATE products SET current_stock=current_stock+? WHERE id=? AND active=1 AND current_stock+?>=-0.000001 AND EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
+      statements.push(env.DB.prepare("UPDATE products SET current_stock=current_stock+? WHERE id=? AND current_stock+?>=-0.000001 AND EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
         .bind(delta,product.id,delta,id));
     }
     for (const line of newLines) statements.push(env.DB.prepare("INSERT INTO invoice_lines(id,invoice_id,product_name,unit,quantity,unit_price,line_total) SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")

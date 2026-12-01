@@ -329,7 +329,18 @@ async function editCustomer(id){
  if(!name.trim())return toast("اسم الزبون مطلوب");
  try{await api("/admin/customers/"+encodeURIComponent(id),{method:"PUT",body:JSON.stringify({name:name.trim(),phone,address,notes})});await loadState();toast("تم تحديث بيانات الزبون")}catch(e){toast(e.message)}
 }
-function renderNamedLists(){const cfg=[["employeesTable",state.data.employes,"employees"],["zonesTable",state.data.zones,"zones"],["suppliersTable",state.data.fournisseurs,"suppliers"]];for(const [id,items,resource] of cfg){const rows=items.map(x=>{const name=x.nom||x.name||x;const itemId=typeof x==="object"?x.id:"";const edit=resource==="employees"?'<button class="outline" data-edit-employee="'+esc(itemId)+'">تعديل</button> ':resource==="suppliers"?'<button class="outline" data-edit-supplier="'+esc(itemId)+'">تعديل</button> ':"";return '<tr><td>'+esc(name)+'</td><td>'+(resource==="suppliers"?esc(x.tel||x.phone||"—"):"")+(resource==="suppliers"&&isAdmin()?'</td><td>'+edit+'<button class="danger" data-delete="'+resource+'" data-id="'+esc(itemId)+'">تعطيل</button>':"")+(resource!=="suppliers"&&isAdmin()?'</td><td>'+edit+'<button class="danger" data-delete="'+resource+'" data-id="'+esc(itemId)+'">تعطيل</button>':"")+(resource==="suppliers"||isAdmin()?"</td>":"")+"</tr>"});$(id).innerHTML=table(resource==="suppliers"?(isAdmin()?["الاسم","الهاتف","إجراء"]:["الاسم","الهاتف"]):(isAdmin()?["الاسم","إجراء"]:["الاسم"]),rows)}}
+function renderNamedLists(){
+ const cfg=[["employeesTable",state.data.employes,"employees"],["zonesTable",state.data.zones,"zones"],["suppliersTable",state.data.fournisseurs,"suppliers"]];
+ for(const [id,items,resource] of cfg){
+  const rows=items.map(x=>{
+   const name=x.nom||x.name||x,itemId=typeof x==="object"?x.id:"";
+   const edit=resource==="employees"?'<button class="outline" data-edit-employee="'+esc(itemId)+'">تعديل</button> ':resource==="suppliers"?'<button class="outline" data-edit-supplier="'+esc(itemId)+'">تعديل</button> ':"";
+   const actions=isAdmin()?'<td>'+edit+'<button class="danger" data-delete="'+resource+'" data-id="'+esc(itemId)+'">تعطيل</button></td>':"";
+   return resource==="suppliers"?'<tr><td>'+esc(name)+'</td><td>'+esc(x.tel||x.phone||"—")+'</td>'+actions+'</tr>':'<tr><td>'+esc(name)+'</td>'+actions+'</tr>';
+  });
+  $(id).innerHTML=table(resource==="suppliers"?(isAdmin()?["الاسم","الهاتف","إجراء"]:["الاسم","الهاتف"]):(isAdmin()?["الاسم","إجراء"]:["الاسم"]),rows);
+ }
+}
 async function editNamed(resource,id){
  const item=(resource==="employees"?state.data.employes:state.data.fournisseurs).find(x=>String(x.id)===String(id));
  if(!item)return toast("العنصر غير موجود");

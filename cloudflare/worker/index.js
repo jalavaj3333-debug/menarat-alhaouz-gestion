@@ -56,18 +56,30 @@ function clean(value, max = 160) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
 async function auditLog(env, user, action, entityType, entityId, summary) {
-  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
-    id TEXT PRIMARY KEY,
-    actor_user_id TEXT NOT NULL,
-    actor_name TEXT NOT NULL,
-    action TEXT NOT NULL,
-    entity_type TEXT NOT NULL,
-    entity_id TEXT NOT NULL DEFAULT '',
-    summary TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
-  )`).run();
-  await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,actor_name,action,entity_type,entity_id,summary) VALUES(?,?,?,?,?,?,?)")
-    .bind(crypto.randomUUID(), user?.id || "", user?.display_name || "system", action, entityType, clean(entityId,120), clean(summary,500)).run();
+  // Audit logging must never turn a successfully saved business operation into a 500 response.
+  // Keep the failure visible in Worker logs while allowing the main transaction to succeed.
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      actor_user_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      action TEXT NOT NULL,
+      entity_type TEXT NOT NULL,
+      entity_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )`).run();
+    await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,actor_name,action,entity_type,entity_id,summary) VALUES(?,?,?,?,?,?,?)")
+      .bind(crypto.randomUUID(), user?.id || "", user?.display_name || "system", action, entityType, clean(entityId,120), clean(summary,500)).run();
+    return true;
+  } catch (error) {
+    console.error("Menarat audit log write failed", {
+      action, entityType,
+      errorName: error?.name || "Error",
+      errorMessage: error?.message || String(error)
+    });
+    return false;
+  }
 }
 function validEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 190;

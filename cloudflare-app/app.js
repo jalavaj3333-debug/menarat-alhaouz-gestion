@@ -1,7 +1,7 @@
 /* Independent Cloudflare edition. API is expected on the same host under /api.
    It does not load Firebase SDKs or read Firebase data. */
 const API = "/api";
-const state = { user:null, data:{ produits:[], employes:[], zones:[], fournisseurs:[], customers:[], operations:[], expenses:[], debts:[], cashTransactions:[], inventoryMovements:[] } };
+const state = { user:null, data:{ produits:[], employes:[], zones:[], fournisseurs:[], customers:[], operations:[], expenses:[], debts:[], cashTransactions:[], inventoryMovements:[], auditLogs:[] } };
 const $ = id => document.getElementById(id);
 const THEME_STORAGE_KEY = "menarat-theme";
 function applyTheme(theme){
@@ -38,8 +38,8 @@ function isAdmin(){return state.user?.role==="admin"}
 function setRoleUI(){document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",!isAdmin()));$("userName").textContent=state.user?.displayName||"";$("userRole").textContent=isAdmin()?"مدير النظام":"موظف";$("saleType").querySelector('option[value="achat"]').hidden=!isAdmin()}
 function showLogin(){ $("loginView").classList.remove("hidden");$("appView").classList.add("hidden") }
 function showApp(){ $("loginView").classList.add("hidden");$("appView").classList.remove("hidden");setRoleUI();go("overview");loadState() }
-async function loadState(){try{state.data=await api("/state");await syncNotificationState();renderAll();updateSaleType()}catch(e){toast(e.message)}}
-function go(page){document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));$("page-"+page)?.classList.remove("hidden");document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const names={overview:"الرئيسية",bilan:"الحصيلة Bilan",expenses:"المصاريف",debts:"الديون",cash:"الصندوق النقدي",notifications:"مركز الإشعارات",backups:"النسخ الاحتياطي",customers:"إدارة الزبائن",products:"المنتجات والمخزون","stock-alerts":"تنبيهات المخزون",sales:"تسجيل عملية",history:"الفواتير والعمليات",employees:"الموظفون",zones:"المناطق",suppliers:"الموردون"};$("pageTitle").textContent=names[page]||"الرئيسية"}
+async function loadState(){try{state.data=await api("/state");state.data.auditLogs=[];if(isAdmin()){try{const audit=await api("/audit-logs?limit=500");state.data.auditLogs=audit.logs||[]}catch(e){console.warn("Audit log unavailable",e)}}await syncNotificationState();renderAll();updateSaleType()}catch(e){toast(e.message)}}
+function go(page){document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));$("page-"+page)?.classList.remove("hidden");document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const names={overview:"الرئيسية",bilan:"الحصيلة Bilan",expenses:"المصاريف",debts:"الديون",cash:"الصندوق النقدي",notifications:"مركز الإشعارات",backups:"النسخ الاحتياطي",customers:"إدارة الزبائن",products:"المنتجات والمخزون","stock-alerts":"تنبيهات المخزون",sales:"تسجيل عملية",history:"الفواتير والعمليات",employees:"الموظفون",zones:"المناطق",suppliers:"الموردون","audit-logs":"سجل المراقبة"};$("pageTitle").textContent=names[page]||"الرئيسية"}
 function table(headers,rows){if(!rows.length)return '<p class="muted">لا توجد بيانات مسجلة حالياً.</p>';return '<table class="data-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows.join("")+'</tbody></table>'}
 
 const NOTIFICATION_STORAGE_KEY="menarat-notifications-v1";
@@ -113,7 +113,7 @@ function updateNotificationState(id,kind){
 
 function renderAll(){const d=state.data;const sales=d.operations.filter(x=>x.type==="vente"),buys=d.operations.filter(x=>x.type==="achat");const now=new Date();const today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");const month=today.slice(0,7);const sumFor=list=>list.reduce((sum,x)=>sum+(Number(x.total)||0),0);$("statProducts").textContent=d.produits.length;$("statStock").textContent=d.produits.reduce((s,p)=>s+(Number(p.stock)||0),0).toLocaleString("fr-FR");$("statSales").textContent=new Set(sales.map(x=>x.factureId)).size;$("statPurchases").textContent=new Set(buys.map(x=>x.factureId)).size;$("statSalesToday").textContent=money(sumFor(sales.filter(x=>x.date===today)));$("statSalesMonth").textContent=money(sumFor(sales.filter(x=>String(x.date||"").startsWith(month))));const dateLabel=new Intl.DateTimeFormat("ar-MA",{weekday:"long",year:"numeric",month:"long",day:"numeric"}).format(now);if($("overviewDate"))$("overviewDate").textContent=dateLabel;
 const recent=[...d.operations].sort((a,b)=>String(b.date).localeCompare(String(a.date))).slice(0,7);$("recentList").innerHTML=table(["التاريخ","النوع","المنتج","الكمية","المجموع"],recent.map(x=>'<tr><td>'+esc(x.date)+'</td><td><span class="pill '+(x.type==="achat"?"buy":"")+'">'+(x.type==="achat"?"شراء":"بيع")+'</span></td><td>'+esc(x.produit)+'</td><td>'+esc(x.quantite)+'</td><td>'+money(x.total)+'</td></tr>'));
-renderProducts();renderHistory();renderInventoryMovements();renderNamedLists();renderCustomers();renderBilan();renderStockAlerts();renderExpenses();renderDebts();renderCash();renderNotifications();refreshSaleOptions()}
+renderProducts();renderHistory();renderInventoryMovements();renderAuditLogs();renderNamedLists();renderCustomers();renderBilan();renderStockAlerts();renderExpenses();renderDebts();renderCash();renderNotifications();refreshSaleOptions()}
 
 function getBilanOperations(){
  const from=$("bilanFrom")?.value||"",to=$("bilanTo")?.value||"";
@@ -373,6 +373,14 @@ function renderStockAlerts(){
  $("stockAlertCount").textContent=products.length;
  $("stockAlertsTable").innerHTML=table(["المنتج","الوحدة","المخزون الحالي","الحالة","المورد"],products.map(p=>'<tr><td>'+esc(p.nom)+'</td><td>'+esc(p.unite||"—")+'</td><td><strong>'+esc(p.stockNumber)+'</strong></td><td><span class="pill '+(p.stockNumber<=0?'buy':'')+'">'+(p.stockNumber<=0?'نفد المخزون':'مخزون منخفض')+'</span></td><td>'+esc(p.fournisseur||"—")+'</td></tr>'));
 }
+function renderAuditLogs(){
+ const rows=state.data.auditLogs||[],q=($("auditSearch")?.value||"").trim().toLocaleLowerCase(),action=$("auditAction")?.value||"",from=$("auditFrom")?.value||"",to=$("auditTo")?.value||"";
+ const labels={create:"إضافة",edit:"تعديل",delete:"حذف",deactivate:"تعطيل",payment:"أداء",adjust:"جرد",import:"استيراد"};
+ const entityLabels={invoice:"فاتورة",expense:"مصروف",debt:"دين",cash:"الصندوق",inventory:"المخزون",products:"منتج",employees:"موظف",zones:"منطقة",suppliers:"مورد",customers:"زبون"};
+ const filtered=rows.filter(x=>{if(action&&x.action!==action)return false;const date=String(x.createdAt||"").slice(0,10);if(from&&date<from)return false;if(to&&date>to)return false;return !q||[x.actorName,x.summary,x.entityId,x.entityType].join(" ").toLocaleLowerCase().includes(q)});
+ $("auditLogCount").textContent=filtered.length+" / "+rows.length;
+ $("auditLogsTable").innerHTML=table(["التاريخ والوقت","المستخدم","العملية","القسم","التفاصيل","المعرف"],filtered.map(x=>'<tr><td>'+esc(String(x.createdAt||"").replace("T"," ").slice(0,19))+'</td><td>'+esc(x.actorName||"—")+'</td><td><span class="pill">'+esc(labels[x.action]||x.action)+'</span></td><td>'+esc(entityLabels[x.entityType]||x.entityType)+'</td><td>'+esc(x.summary||"—")+'</td><td><small>'+esc(x.entityId||"—")+'</small></td></tr>'));
+}
 function renderInventoryMovements(){
  const rows=state.data.inventoryMovements||[];
  const q=($("inventorySearch")?.value||"").trim().toLocaleLowerCase();
@@ -558,7 +566,7 @@ function exportHistoryCSV(){
   toast("تم تجهيز ملف العمليات");
 }
 $("bilanType").addEventListener("change",renderBilan);["bilanFrom","bilanTo"].forEach(id=>$(id).addEventListener("change",renderBilan));$("exportBilanBtn").addEventListener("click",exportBilanCSV);$("printBilanBtn").addEventListener("click",printBilan);$("exportHistoryBtn").addEventListener("click",exportHistoryCSV);["historySearch","historyType","historyFrom","historyTo"].forEach(id=>$(id).addEventListener("input",renderHistory));$("clearHistoryFilters").addEventListener("click",()=>{["historySearch","historyType","historyFrom","historyTo"].forEach(id=>$(id).value="");renderHistory()});$("stockAlertLimit").addEventListener("input",renderStockAlerts);["inventorySearch","inventoryType","inventoryFrom","inventoryTo"].forEach(id=>$(id).addEventListener("input",renderInventoryMovements));
-$("inventoryClearFilters").addEventListener("click",()=>{["inventorySearch","inventoryType","inventoryFrom","inventoryTo"].forEach(id=>$(id).value="");renderInventoryMovements()});
+$("inventoryClearFilters").addEventListener("click",()=>{["inventorySearch","inventoryType","inventoryFrom","inventoryTo"].forEach(id=>$(id).value="");renderInventoryMovements()});["auditSearch","auditAction","auditFrom","auditTo"].forEach(id=>$(id).addEventListener("input",renderAuditLogs));
 $("inventoryAdjustForm").addEventListener("submit",async e=>{e.preventDefault();const productId=$("inventoryAdjustProduct").value,reason=$("inventoryAdjustReason").value.trim(),countedStock=Number($("inventoryCountedStock").value),date=$("inventoryAdjustDate").value;if(!productId||!reason||!Number.isFinite(countedStock)||countedStock<0)return toast("تأكد من اختيار المنتج والكمية وسبب التعديل");if(!confirm("سيتم تحديث المخزون المسجل إلى الكمية الفعلية وإضافة سجل تدقيق. هل تريد المتابعة؟"))return;try{const result=await api("/inventory/adjust",{method:"POST",body:JSON.stringify({productId,reason,countedStock,date})});$("inventoryAdjustForm").reset();$("inventoryAdjustDate").value=new Date().toISOString().slice(0,10);await loadState();toast("تم تحديث مخزون "+result.product+" وتسجيل حركة الجرد")}catch(err){toast(err.message)}});$("productSearch").addEventListener("input",renderProducts);$("addSaleLine").onclick=addSaleLine;$("saleType").onchange=updateSaleType;
 $("addProductBtn").onclick=async()=>{const name=prompt("اسم المنتج");if(!name?.trim())return;const unit=prompt("الوحدة (مثلاً kg, pièce)")||"";const price=Number(prompt("ثمن البيع")||0);const stock=Number(prompt("المخزون الأولي")||0);if(!Number.isFinite(price)||price<0||!Number.isFinite(stock)||stock<0)return toast("المعطيات غير صحيحة");try{await api("/admin/products",{method:"POST",body:JSON.stringify({name,unit,price,stock})});await loadState();toast("تمت إضافة المنتج")}catch(e){toast(e.message)}};
 $("addEmployeeBtn").onclick=()=>addNamed("employees");$("addZoneBtn").onclick=()=>addNamed("zones");$("addSupplierBtn").onclick=()=>addNamed("suppliers");

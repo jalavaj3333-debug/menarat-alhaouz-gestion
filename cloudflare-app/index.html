@@ -40,6 +40,7 @@
         <div class="nav-group-label">التسيير اليومي</div>
         <button class="nav-item" data-page="products">▤ <span>المنتجات والمخزون</span></button>
         <button class="nav-item" data-page="stock-alerts">⚑ <span>تنبيهات المخزون</span></button>
+        <button class="nav-item admin-only" data-page="inventory-movements">↕ <span>حركة المخزون والجرد</span></button>
         <button class="nav-item" data-page="sales">＋ <span>تسجيل عملية</span></button>
         <button class="nav-item" data-page="history">▧ <span>الفواتير والعمليات</span></button>
         <div class="nav-group-label admin-only">الإدارة والمالية</div>
@@ -116,6 +117,33 @@
         <div class="panel table-wrap" id="stockAlertsTable"></div>
       </section>
 
+      <section id="page-inventory-movements" class="page hidden">
+        <div class="section-heading"><div><h3>حركة المخزون والجرد</h3><p>تتبع دخول وخروج المنتجات، وسجل الجرد والتعديلات مع اسم المستخدم والسبب</p></div></div>
+        <div class="stats-grid inventory-movement-stats">
+          <article class="stat-card"><span>عدد الحركات المعروضة</span><strong id="inventoryMovementCount">0</strong></article>
+          <article class="stat-card"><span>إجمالي الدخول</span><strong id="inventoryInbound">0</strong></article>
+          <article class="stat-card"><span>إجمالي الخروج</span><strong id="inventoryOutbound">0</strong></article>
+        </div>
+        <div class="panel form-panel inventory-adjust-panel">
+          <h4>تسجيل الجرد الفعلي</h4>
+          <p class="muted">أدخل الكمية الموجودة فعلياً. سيُسجل الفرق وسبب التعديل دون حذف أي حركة سابقة.</p>
+          <form id="inventoryAdjustForm" class="form-grid">
+            <div><label for="inventoryAdjustProduct">المنتج</label><select id="inventoryAdjustProduct" required><option value="">اختر المنتج</option></select></div>
+            <div><label for="inventoryCountedStock">الكمية الموجودة فعلياً</label><input id="inventoryCountedStock" type="number" min="0" step="0.001" required></div>
+            <div><label for="inventoryAdjustDate">تاريخ الجرد</label><input id="inventoryAdjustDate" type="date" required></div>
+            <div><label for="inventoryAdjustReason">سبب الفرق</label><input id="inventoryAdjustReason" maxlength="240" required placeholder="مثلاً: نتيجة الجرد الدوري"></div>
+            <div class="wide"><button class="primary" type="submit">تأكيد الجرد وتسجيل الحركة</button></div>
+          </form>
+        </div>
+        <div class="toolbar inventory-filters">
+          <input id="inventorySearch" placeholder="بحث عن منتج أو فاتورة أو مستخدم...">
+          <select id="inventoryType"><option value="">كل الحركات</option><option value="achat">دخول شراء</option><option value="vente">خروج بيع</option><option value="ajustement">تعديل الجرد</option></select>
+          <label>من <input id="inventoryFrom" type="date"></label><label>إلى <input id="inventoryTo" type="date"></label>
+          <button id="inventoryClearFilters" class="ghost" type="button">مسح الفلاتر</button>
+        </div>
+        <p class="muted">يعرض السجل الحركات المسجلة منذ تفعيل الخاصية؛ العمليات السابقة تبقى محفوظة في سجل الفواتير ولا يتم تعديلها.</p>
+        <div class="panel table-wrap" id="inventoryMovementsTable"></div>
+      </section>
       <section id="page-products" class="page hidden">
         <div class="section-heading"><div><h3>المنتجات والمخزون</h3><p>إدارة المنتجات وتتبع الكميات المتوفرة</p></div><button id="addProductBtn" class="primary admin-only">＋ إضافة منتج</button></div>
         <div id="productImport" class="panel product-import admin-only"><div class="invoice-import-head"><div><h4>📥 إدخال المنتجات من جدول مصوّر</h4><p class="muted">اختر صورة أو PDF أو Excel أو CSV أو Word (DOCX). نحلل بنية الملف ونستخرج اسم المنتج وثمن الوحدة، ثم تراجع النتائج قبل الإضافة.</p></div><span class="invoice-ai-tag">OCR</span></div><div class="invoice-upload-row"><input id="productImportFile" type="file" accept="image/*,.pdf,application/pdf,.xlsx,.xls,.ods,.csv,.docx"><button id="scanProductsBtn" type="button" class="outline">قراءة جدول المنتجات</button></div><p id="productImportStatus" class="muted" aria-live="polite">يدعم الصور وPDF وExcel وCSV وWord DOCX حتى 20 MB. بعد القراءة اختار عمود الاسم وعمود الثمن؛ الترتيب يمكن أن يختلف من جدول لآخر. يُضاف كل منتج بمخزون صفر.</p><div id="productImportColumnMapping" class="product-import-mapping hidden"><label>عمود اسم المنتج<select id="productImportNameColumn"></select></label><label>عمود الثمن<select id="productImportPriceColumn"></select></label><button id="applyProductImportColumns" type="button" class="outline">تطبيق الأعمدة ومعاينة النتائج</button></div><div id="productImportReview" class="product-import-review hidden"><div class="invoice-review-title"><strong>مراجعة وتصحيح المنتجات قبل الحفظ</strong><span id="productImportCount" class="muted"></span></div><div id="productImportRows" class="product-import-rows"></div><div class="invoice-review-actions"><button id="saveImportedProducts" type="button" class="primary">إضافة المنتجات إلى اللائحة</button></div></div></div>

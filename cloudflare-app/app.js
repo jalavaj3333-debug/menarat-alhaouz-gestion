@@ -26,7 +26,7 @@ function initTheme(){
 }
 
 const money = n => (Number(n)||0).toLocaleString("fr-FR",{minimumFractionDigits:2,maximumFractionDigits:2})+" DH";
-const parseDecimalInput = value => { const normalized=String(value??"").trim().replace(/\\s/g,"").replace(",","."); return normalized===""?NaN:Number(normalized); };
+const parseDecimalInput = value => { const normalized=String(value??"").trim().replace(/\s/g,"").replace(",","."); return normalized===""?NaN:Number(normalized); };
 const esc = value => String(value ?? "").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 async function api(path, options={}) {
   const response = await fetch(API+path,{credentials:"same-origin",headers:{"Content-Type":"application/json",...(options.headers||{})},...options});

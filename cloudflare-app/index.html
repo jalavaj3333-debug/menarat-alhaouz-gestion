@@ -47,6 +47,7 @@
         <button class="nav-item admin-only" data-page="expenses">د.م <span>المصاريف</span></button>
         <button class="nav-item admin-only" data-page="debts">د.ي <span>الديون</span></button>
         <button class="nav-item admin-only" data-page="cash">د.ن <span>الصندوق النقدي</span></button>
+        <button class="nav-item admin-only" data-page="audit-logs">▤ <span>سجل المراقبة</span></button>
         <button class="nav-item" data-page="notifications">🔔 <span>مركز الإشعارات</span><span id="navNotificationCount" class="notification-nav-count hidden">0</span></button>
         <button class="nav-item admin-only" data-page="backups">💾 <span>النسخ الاحتياطي</span></button>
         <button class="nav-item admin-only" data-page="customers">♙ <span>الزبائن</span></button>
@@ -219,6 +220,15 @@
         </div>
         <div class="panel table-wrap" id="cashTable"></div>
         <p class="muted">ملاحظة: هذا السجل يدوي حالياً؛ لا يضيف مبيعات أو أداءات الفواتير تلقائياً حتى لا يقع احتساب المبالغ مرتين.</p>
+      </section>
+
+      <section id="page-audit-logs" class="page hidden">
+        <div class="section-heading"><div><h3>سجل المراقبة</h3><p>تتبع العمليات الإدارية والمالية والتغييرات المهمة مع اسم المستخدم والتوقيت</p></div><strong id="auditLogCount" class="muted">0</strong></div>
+        <div class="toolbar audit-filters"><input id="auditSearch" placeholder="بحث بالمستخدم أو التفاصيل أو المعرف...">
+          <select id="auditAction"><option value="">جميع العمليات</option><option value="create">إضافة</option><option value="edit">تعديل</option><option value="delete">حذف</option><option value="deactivate">تعطيل</option><option value="payment">أداء</option><option value="adjust">جرد</option><option value="import">استيراد</option></select>
+          <label>من <input id="auditFrom" type="date"></label><label>إلى <input id="auditTo" type="date"></label></div>
+        <p class="muted">يسجل النظام التغييرات المهمة ابتداءً من تفعيل هذه الخاصية. لا يتم تعديل السجلات القديمة.</p>
+        <div class="panel table-wrap" id="auditLogsTable"></div>
       </section>
 
       <section id="page-notifications" class="page hidden">

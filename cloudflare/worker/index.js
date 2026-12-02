@@ -216,6 +216,7 @@ async function handle(request, env) {
   }
 
   if (path === "/api/state" && request.method === "GET") {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS inventory_movements (\n id TEXT PRIMARY KEY,\n product_id TEXT NOT NULL,\n product_name TEXT NOT NULL,\n movement_type TEXT NOT NULL CHECK(movement_type IN ('achat','vente','ajustement')),\n quantity REAL NOT NULL CHECK(quantity > 0),\n stock_before REAL NOT NULL,\n stock_after REAL NOT NULL,\n movement_date TEXT NOT NULL,\n reference TEXT NOT NULL DEFAULT '',\n reason TEXT NOT NULL DEFAULT '',\n created_by TEXT NOT NULL,\n created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n)").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS debts (id TEXT PRIMARY KEY, type TEXT NOT NULL, person TEXT NOT NULL, total_amount REAL NOT NULL, paid_amount REAL NOT NULL DEFAULT 0, due_date TEXT, notes TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), active INTEGER NOT NULL DEFAULT 1)").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS debt_payments (id TEXT PRIMARY KEY, debt_id TEXT NOT NULL, amount REAL NOT NULL, payment_date TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))").run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS expenses (id TEXT PRIMARY KEY, expense_date TEXT NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', amount REAL NOT NULL CHECK(amount > 0), created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')), active INTEGER NOT NULL DEFAULT 1)").run();
@@ -236,6 +237,7 @@ async function handle(request, env) {
       env.DB.prepare("SELECT i.*, l.id AS line_id, l.product_name AS produit,l.unit AS unite,l.quantity AS quantite,l.unit_price AS prix,l.line_total AS total FROM invoices i LEFT JOIN invoice_lines l ON l.invoice_id=i.id WHERE i.deleted_at IS NULL AND (? = 'admin' OR i.employee_user_id = ?) ORDER BY i.operation_date DESC").bind(user.role, user.id).all()
     ]);
     const cashTransactions = await env.DB.prepare("SELECT id,movement_type AS type,movement_date AS date,category,description,amount,created_by FROM cash_transactions WHERE active=1 ORDER BY movement_date DESC,created_at DESC").all();
+    const inventoryMovements = await env.DB.prepare("SELECT id,product_id AS productId,product_name AS productName,movement_type AS type,quantity,stock_before AS stockBefore,stock_after AS stockAfter,movement_date AS date,reference,reason,created_by AS createdBy FROM inventory_movements ORDER BY movement_date DESC,created_at DESC LIMIT 1000").all();
     const operations = (invoices.results || []).filter(row => row.produit).map(row => ({
       id: row.line_id, factureId: row.id, invoiceRef: row.invoice_ref, date: row.operation_date, type: row.type,
       employe: row.employee_name, fournisseur: row.supplier_name, zone: row.zone_name, customer: row.customer_name || "",
@@ -246,7 +248,7 @@ async function handle(request, env) {
       user: { id: user.id, email: user.email, displayName: user.display_name, role: user.role },
       produits: products.results || [], employes: employees.results || [],
       zones: zones.results || [], fournisseurs: suppliers.results || [], customers: customers.results || [],
-      operations, expenses: expenses.results || [], debts: debts.results || [], cashTransactions: cashTransactions.results || [], panier: []
+      operations, expenses: expenses.results || [], debts: debts.results || [], cashTransactions: cashTransactions.results || [], inventoryMovements: inventoryMovements.results || [], panier: []
     });
   }
 
@@ -418,6 +420,7 @@ async function handle(request, env) {
   }
 
   if (path === "/api/sales" && request.method === "POST") {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS inventory_movements (\n id TEXT PRIMARY KEY,\n product_id TEXT NOT NULL,\n product_name TEXT NOT NULL,\n movement_type TEXT NOT NULL CHECK(movement_type IN ('achat','vente','ajustement')),\n quantity REAL NOT NULL CHECK(quantity > 0),\n stock_before REAL NOT NULL,\n stock_after REAL NOT NULL,\n movement_date TEXT NOT NULL,\n reference TEXT NOT NULL DEFAULT '',\n reason TEXT NOT NULL DEFAULT '',\n created_by TEXT NOT NULL,\n created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n)").run();
     if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);
     const data = await body(request);
     const type = data.type === "achat" ? "achat" : data.type === "vente" ? "vente" : "";
@@ -481,9 +484,15 @@ async function handle(request, env) {
         invoiceId, invoiceRef, type, date, date.slice(0,7), employeeName, employeeUserId, supplier, zone, payment, Date.now(), customerName, ...(type === "vente" ? shortageArgs : [])
       ));
     for (const [name, qty] of aggregated) {
+      const product = productMap.get(name.toLocaleLowerCase("en"));
+      const before = Number(product.current_stock) || 0;
+      const after = type === "vente" ? before - qty : before + qty;
       statements.push(type === "vente"
         ? env.DB.prepare("UPDATE products SET current_stock=current_stock-? WHERE name=? AND EXISTS (SELECT 1 FROM invoices WHERE id=?)").bind(qty,name,invoiceId)
         : env.DB.prepare("UPDATE products SET current_stock=current_stock+? WHERE name=? AND EXISTS (SELECT 1 FROM invoices WHERE id=?)").bind(qty,name,invoiceId));
+      statements.push(env.DB.prepare("INSERT INTO inventory_movements(id,product_id,product_name,movement_type,quantity,stock_before,stock_after,movement_date,reference,reason,created_by) SELECT ?,?,?, ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=?)").bind(
+        crypto.randomUUID(), product.id, name, type, qty, before, after, date, invoiceRef, "", user.display_name, invoiceId
+      ));
     }
     for (const line of lines) {
       statements.push(env.DB.prepare(`INSERT INTO invoice_lines(id,invoice_id,product_name,unit,quantity,unit_price,line_total)
@@ -497,6 +506,26 @@ async function handle(request, env) {
     return json({ ok: true, invoiceId, invoiceRef, lines: lines.length }, 201);
   }
 
+
+  if (path === "/api/inventory/adjust" && request.method === "POST") {
+    if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
+    if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS inventory_movements (\n id TEXT PRIMARY KEY,\n product_id TEXT NOT NULL,\n product_name TEXT NOT NULL,\n movement_type TEXT NOT NULL CHECK(movement_type IN ('achat','vente','ajustement')),\n quantity REAL NOT NULL CHECK(quantity > 0),\n stock_before REAL NOT NULL,\n stock_after REAL NOT NULL,\n movement_date TEXT NOT NULL,\n reference TEXT NOT NULL DEFAULT '',\n reason TEXT NOT NULL DEFAULT '',\n created_by TEXT NOT NULL,\n created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))\n)").run();
+    const data = await body(request);
+    const productId = clean(data.productId,80), reason = clean(data.reason,240), date = clean(data.date || new Date().toISOString().slice(0,10),10);
+    const countedStock = Number(data.countedStock);
+    if (!productId || !reason || !validDate(date) || !Number.isFinite(countedStock) || countedStock < 0 || countedStock > 100000000) return json({ error: "أدخل المخزون الفعلي وسبب التعديل بشكل صحيح" },400);
+    const product = await env.DB.prepare("SELECT id,name,current_stock FROM products WHERE id=? AND active=1").bind(productId).first();
+    if (!product) return json({ error: "المنتج غير موجود" },404);
+    const before = Number(product.current_stock) || 0, after = countedStock, delta = Math.abs(after-before);
+    if (delta < 0.0000001) return json({ error: "المخزون الفعلي مطابق للمخزون المسجل، لا يوجد تعديل" },400);
+    const result = await env.DB.batch([
+      env.DB.prepare("UPDATE products SET current_stock=? WHERE id=? AND current_stock=? AND active=1").bind(after,productId,before),
+      env.DB.prepare("INSERT INTO inventory_movements(id,product_id,product_name,movement_type,quantity,stock_before,stock_after,movement_date,reference,reason,created_by) SELECT ?,?,?,'ajustement',?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM products WHERE id=? AND current_stock=?)").bind(crypto.randomUUID(),productId,product.name,delta,before,after,date,"جرد يدوي",reason,user.display_name,productId,after)
+    ]);
+    if (Number(result?.[0]?.meta?.changes || 0)!==1) return json({ error: "تغير المخزون أثناء العملية، حدّث الصفحة وحاول مجدداً" },409);
+    return json({ ok:true, product:product.name, before, after, difference:delta });
+  }
 
   if (path === "/api/cash-transactions" && request.method === "POST") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);

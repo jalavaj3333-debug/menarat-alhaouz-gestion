@@ -55,6 +55,20 @@ async function body(request) {
 function clean(value, max = 160) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
 }
+async function auditLog(env, user, action, entityType, entityId, summary) {
+  await env.DB.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
+    id TEXT PRIMARY KEY,
+    actor_user_id TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    action TEXT NOT NULL,
+    entity_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+  )`).run();
+  await env.DB.prepare("INSERT INTO audit_logs(id,actor_user_id,actor_name,action,entity_type,entity_id,summary) VALUES(?,?,?,?,?,?,?)")
+    .bind(crypto.randomUUID(), user?.id || "", user?.display_name || "system", action, entityType, clean(entityId,120), clean(summary,500)).run();
+}
 function validEmail(value) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value) && value.length <= 190;
 }
@@ -197,10 +211,29 @@ async function handle(request, env) {
     return json({ ok:true, read, dismissed });
   }
 
+  if (path === "/api/audit-logs" && request.method === "GET") {
+    if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY, actor_user_id TEXT NOT NULL, actor_name TEXT NOT NULL,
+      action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )`).run();
+    const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 300));
+    const rows = await env.DB.prepare("SELECT id,actor_name AS actorName,action,entity_type AS entityType,entity_id AS entityId,summary,created_at AS createdAt FROM audit_logs ORDER BY created_at DESC LIMIT ?").bind(limit).all();
+    return json({ logs: rows.results || [] });
+  }
+
   if (path === "/api/backup" && request.method === "GET") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY, actor_user_id TEXT NOT NULL, actor_name TEXT NOT NULL,
+      action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+    )`).run();
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS invoice_edit_history (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, editor_user_id TEXT NOT NULL, edited_at TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL)").run();
-    const names = ["products","employees","zones","suppliers","invoices","invoice_lines","invoice_edit_history","customers","expenses","debts","debt_payments","cash_transactions"];
+    const names = ["products","employees","zones","suppliers","invoices","invoice_lines","invoice_edit_history","customers","expenses","debts","debt_payments","cash_transactions","inventory_movements","audit_logs"];
     const tables = {};
     for (const name of names) {
       const result = await env.DB.prepare("SELECT * FROM " + name).all();
@@ -261,6 +294,7 @@ async function handle(request, env) {
     if (!validDate(date) || !category || !Number.isFinite(amount) || amount <= 0 || amount > 100000000) return json({ error: "تأكد من التاريخ والتصنيف والمبلغ" },400);
     const id = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO expenses(id,expense_date,category,description,amount,created_by) VALUES(?,?,?,?,?,?)").bind(id,date,category,description,amount,user.display_name).run();
+    await auditLog(env,user,"create","expense",id,`مصروف: ${category} — ${amount} DH`);
     return json({ ok:true,id },201);
   }
   if (path.startsWith("/api/expenses/") && request.method === "DELETE") {
@@ -268,7 +302,9 @@ async function handle(request, env) {
     if (!sameOrigin(request, env)) return json({ error: "Origin rejected" },403);
     const id = path.split("/").filter(Boolean)[2] || "";
     const result = await env.DB.prepare("UPDATE expenses SET active=0 WHERE id=? AND active=1").bind(id).run();
-    return Number(result.meta?.changes||0)===1 ? json({ok:true}) : json({error:"المصروف غير موجود"},404);
+    if (Number(result.meta?.changes||0)!==1) return json({error:"المصروف غير موجود"},404);
+    await auditLog(env,user,"delete","expense",id,"تعطيل مصروف");
+    return json({ok:true});
   }
 
   if (path === "/api/debts" && request.method === "POST") {
@@ -282,6 +318,7 @@ async function handle(request, env) {
     const id = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO debts(id,type,person,total_amount,paid_amount,due_date,notes,created_by) VALUES(?,?,?,?,?,?,?,?)").bind(id,type,person,total,paid,dueDate,notes,user.display_name).run();
     if (paid > 0) await env.DB.prepare("INSERT INTO debt_payments(id,debt_id,amount,payment_date,note,created_by) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),id,paid,new Date().toISOString().slice(0,10),"دفعة أولية",user.display_name).run();
+    await auditLog(env,user,"create","debt",id,`دين ${type}: ${person} — ${total} DH`);
     return json({ ok: true, id }, 201);
   }
   if (path.startsWith("/api/debts/") && path.endsWith("/payment") && request.method === "POST") {
@@ -296,6 +333,7 @@ async function handle(request, env) {
     const result = await env.DB.prepare("UPDATE debts SET paid_amount=paid_amount+? WHERE id=? AND active=1 AND paid_amount=?").bind(amount,id,debt.paid_amount).run();
     if (Number(result.meta?.changes || 0) !== 1) return json({ error: "تغيرت بيانات الدين، أعد المحاولة" }, 409);
     await env.DB.prepare("INSERT INTO debt_payments(id,debt_id,amount,payment_date,note,created_by) VALUES(?,?,?,?,?,?)").bind(crypto.randomUUID(),id,amount,date,note,user.display_name).run();
+    await auditLog(env,user,"payment","debt",id,`أداء دين: ${amount} DH بتاريخ ${date}`);
     return json({ ok: true });
   }
   if (path.startsWith("/api/debts/") && request.method === "DELETE") {
@@ -303,7 +341,9 @@ async function handle(request, env) {
     if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);
     const id = path.split("/").filter(Boolean)[2] || "";
     const result = await env.DB.prepare("UPDATE debts SET active=0 WHERE id=? AND active=1").bind(id).run();
-    return Number(result.meta?.changes || 0) === 1 ? json({ ok: true }) : json({ error: "الدين غير موجود" }, 404);
+    if (Number(result.meta?.changes || 0)!==1) return json({ error: "الدين غير موجود" },404);
+    await auditLog(env,user,"delete","debt",id,"تعطيل سجل دين");
+    return json({ ok:true });
   }
   if (path.startsWith("/api/invoices/") && request.method === "PUT") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
@@ -378,6 +418,7 @@ async function handle(request, env) {
     statements.push(env.DB.prepare("INSERT INTO invoice_edit_history(id,invoice_id,editor_user_id,edited_at,before_json,after_json) SELECT ?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM invoices WHERE id=? AND deleted_at IS NULL)")
       .bind(editId,id,user.id,editedAt,JSON.stringify(before),JSON.stringify(after),id));
     await env.DB.batch(statements);
+    await auditLog(env,user,"edit","invoice",id,`تعديل فاتورة ${invoice.invoice_ref || id} وتصحيح ${deltas.size} منتج`);
     return json({ ok:true, adjustedProducts:deltas.size, auditId:editId });
   }
 
@@ -416,6 +457,7 @@ async function handle(request, env) {
     }
     const results = await env.DB.batch(statements);
     if (Number(results?.[0]?.meta?.changes || 0) !== 1) return json({ error: "تعذر حذف العملية، ربما تم حذفها من قبل" }, 409);
+    await auditLog(env,user,"delete","invoice",id,`حذف فاتورة ${invoice.type==="achat"?"شراء":"بيع"} وإعادة ضبط المخزون`);
     return json({ ok: true, restoredStock: invoice.type === "vente", adjustedProducts: totals.size });
   }
 
@@ -503,6 +545,7 @@ async function handle(request, env) {
     const results = await env.DB.batch(statements);
     const invoiceCreated = Number(results?.[0]?.meta?.changes || 0) === 1;
     if (!invoiceCreated) return json({ error: "Insufficient stock or invoice could not be saved" }, 409);
+    await auditLog(env,user,"create","invoice",invoiceId,`فاتورة ${type==="achat"?"شراء":"بيع"} ${invoiceRef} — ${lines.length} سطر`);
     return json({ ok: true, invoiceId, invoiceRef, lines: lines.length }, 201);
   }
 
@@ -524,6 +567,7 @@ async function handle(request, env) {
       env.DB.prepare("INSERT INTO inventory_movements(id,product_id,product_name,movement_type,quantity,stock_before,stock_after,movement_date,reference,reason,created_by) SELECT ?,?,?,'ajustement',?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM products WHERE id=? AND current_stock=?)").bind(crypto.randomUUID(),productId,product.name,delta,before,after,date,"جرد يدوي",reason,user.display_name,productId,after)
     ]);
     if (Number(result?.[0]?.meta?.changes || 0)!==1) return json({ error: "تغير المخزون أثناء العملية، حدّث الصفحة وحاول مجدداً" },409);
+    await auditLog(env,user,"adjust","inventory",productId,`جرد ${product.name}: ${before} ← ${after} — ${reason}`);
     return json({ ok:true, product:product.name, before, after, difference:delta });
   }
 
@@ -541,6 +585,7 @@ async function handle(request, env) {
     }
     const id = crypto.randomUUID();
     await env.DB.prepare("INSERT INTO cash_transactions(id,movement_type,movement_date,category,description,amount,created_by) VALUES(?,?,?,?,?,?,?)").bind(id,type,date,category,description,amount,user.display_name).run();
+    await auditLog(env,user,"create","cash",id,`حركة صندوق ${type}: ${amount} DH`);
     return json({ ok:true,id },201);
   }
   if (path.startsWith("/api/cash-transactions/") && request.method === "DELETE") {
@@ -548,7 +593,9 @@ async function handle(request, env) {
     if (!sameOrigin(request, env)) return json({ error: "Origin rejected" },403);
     const id = path.split("/").filter(Boolean)[2] || "";
     const result = await env.DB.prepare("UPDATE cash_transactions SET active=0 WHERE id=? AND active=1").bind(id).run();
-    return Number(result.meta?.changes||0)===1 ? json({ok:true}) : json({error:"حركة الصندوق غير موجودة"},404);
+    if (Number(result.meta?.changes||0)!==1) return json({error:"حركة الصندوق غير موجودة"},404);
+    await auditLog(env,user,"delete","cash",id,"تعطيل حركة صندوق");
+    return json({ok:true});
   }
 
   if (path.startsWith("/api/admin/")) {
@@ -590,6 +637,7 @@ async function handle(request, env) {
           .bind(crypto.randomUUID(), name, unit, price, stock, stock, ""));
       }
       if (statements.length) await env.DB.batch(statements);
+      await auditLog(env,user,"import","product","",`استيراد منتجات: ${statements.length} جديد، ${skipped} متجاوز`);
       return json({ ok: true, added: statements.length, skipped }, 201);
     }
     if (request.method === "POST") {
@@ -634,6 +682,7 @@ async function handle(request, env) {
       } else {
         await env.DB.prepare("INSERT INTO suppliers(id,name,phone) VALUES(?,?,?)").bind(newId,name,clean(data.phone,40)).run();
       }
+      await auditLog(env,user,"create",resource,newId,`إضافة ${resource}: ${name}`);
       return json({ ok: true, id: newId }, 201);
     }
     if (request.method === "PUT" && resource === "employees" && id) {
@@ -649,6 +698,7 @@ async function handle(request, env) {
         statements.push(env.DB.prepare("UPDATE users SET display_name=?,updated_at=datetime('now') WHERE id=? AND active=1").bind(name, employee.user_id));
       }
       await env.DB.batch(statements);
+      await auditLog(env,user,"edit","employees",id,`تعديل اسم الموظف إلى ${name}`);
       return json({ ok: true });
     }
     if (request.method === "PUT" && resource === "suppliers" && id) {
@@ -656,7 +706,9 @@ async function handle(request, env) {
       const name = clean(data.name, 120), phone = clean(data.phone, 40);
       if (!name) return json({ error: "اسم المورد مطلوب" }, 400);
       const result = await env.DB.prepare("UPDATE suppliers SET name=?,phone=? WHERE id=? AND active=1").bind(name, phone, id).run();
-      return Number(result.meta?.changes || 0) === 1 ? json({ ok: true }) : json({ error: "المورد غير موجود" }, 404);
+      if(Number(result.meta?.changes||0)!==1)return json({error:"المورد غير موجود"},404);
+      await auditLog(env,user,"edit","suppliers",id,`تعديل المورد: ${name}`);
+      return json({ok:true});
     }
     if (request.method === "PUT" && resource === "customers" && id) {
       const data = await body(request);
@@ -664,7 +716,9 @@ async function handle(request, env) {
       if (!name) return json({ error: "اسم الزبون مطلوب" }, 400);
       const result = await env.DB.prepare("UPDATE customers SET name=?,phone=?,address=?,notes=? WHERE id=? AND active=1")
         .bind(name,phone,address,notes,id).run();
-      return Number(result.meta?.changes || 0) === 1 ? json({ ok: true }) : json({ error: "الزبون غير موجود" }, 404);
+      if(Number(result.meta?.changes||0)!==1)return json({error:"الزبون غير موجود"},404);
+      await auditLog(env,user,"edit","customers",id,`تعديل الزبون: ${name}`);
+      return json({ok:true});
     }
     if (request.method === "PUT" && resource === "products" && id) {
       const data = await body(request);
@@ -682,6 +736,7 @@ async function handle(request, env) {
       if (Number(result.meta?.changes || 0) !== 1) {
         return json({ error: "المنتج غير موجود أو لم يتم تعديله" }, 404);
       }
+      await auditLog(env,user,"edit","products",id,`تعديل المنتج: ${name} — المخزون ${stock}`);
       return json({ ok: true });
     }
     if (request.method === "DELETE" && id) {
@@ -691,10 +746,14 @@ async function handle(request, env) {
           env.DB.prepare("UPDATE employees SET active=0 WHERE id=?").bind(id),
           ...(employee?.user_id ? [env.DB.prepare("UPDATE users SET active=0, updated_at=datetime('now') WHERE id=?").bind(employee.user_id)] : [])
         ]);
-        return json({ ok: true, changes: results.reduce((sum,x)=>sum+Number(x.meta?.changes||0),0) });
+        const changes=results.reduce((sum,x)=>sum+Number(x.meta?.changes||0),0);
+        if(changes)await auditLog(env,user,"deactivate",resource,id,"تعطيل موظف");
+        return json({ ok: true, changes });
       }
       const result = await env.DB.prepare(`UPDATE ${cfg.table} SET active=0 WHERE id=?`).bind(id).run();
-      return json({ ok: true, changes: result.meta?.changes || 0 });
+      const changes=Number(result.meta?.changes||0);
+      if(changes)await auditLog(env,user,"deactivate",resource,id,`تعطيل ${resource}`);
+      return json({ ok: true, changes });
     }
     return json({ error: "Method not supported for this resource" }, 405);
   }

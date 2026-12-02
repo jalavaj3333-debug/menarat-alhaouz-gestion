@@ -232,6 +232,57 @@ function renderCash(){
   return '<tr><td>'+esc(x.date)+'</td><td>'+label+'</td><td>'+esc(x.category||"—")+'</td><td>'+esc(x.description||"—")+'</td><td><strong>'+amount+'</strong></td><td>'+esc(x.created_by)+'</td><td><button class="danger" data-delete-cash="'+esc(x.id)+'">حذف</button></td></tr>';
  }));
 }
+
+function initBulkInvoiceExport(){
+ const history=$("page-history"),filters=history?.querySelector(".history-filters");
+ if(!history||!filters)return;
+ const panel=document.createElement("div");
+ panel.className="panel toolbar";
+ panel.style.cssText="display:flex;flex-wrap:wrap;align-items:end;gap:12px;margin:12px 0";
+ panel.innerHTML='<div><label for="bulkInvoiceFrom">من تاريخ</label><input id="bulkInvoiceFrom" type="date"></div><div><label for="bulkInvoiceTo">إلى تاريخ</label><input id="bulkInvoiceTo" type="date"></div><div><label for="bulkInvoiceType">نوع العمليات</label><select id="bulkInvoiceType"><option value="">البيع والشراء</option><option value="vente">البيع فقط</option><option value="achat">الشراء فقط</option></select></div><button id="bulkInvoicePdfBtn" class="primary" type="button">استخراج PDF مجمّع</button><span id="bulkInvoiceStatus" class="muted" aria-live="polite">اختار الفترة الزمنية ونوع العمليات.</span>';
+ filters.before(panel);
+ const now=new Date(),today=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
+ const monthStart=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),"01"].join("-");
+ $("bulkInvoiceFrom").value=monthStart;$("bulkInvoiceTo").value=today;
+ const update=()=>{
+  const from=$("bulkInvoiceFrom").value,to=$("bulkInvoiceTo").value,type=$("bulkInvoiceType").value;
+  if(from&&to&&from>to){$("bulkInvoiceStatus").textContent="تاريخ البداية يجب أن يكون قبل تاريخ النهاية.";return}
+  const selected=(state.data.operations||[]).filter(x=>(!from||String(x.date||"")>=from)&&(!to||String(x.date||"")<=to)&&(!type||x.type===type));
+  const ids=new Set(selected.map(x=>String(x.factureId||x.id)));
+  const total=selected.reduce((s,x)=>s+(Number(x.total)||0),0);
+  $("bulkInvoiceStatus").textContent=ids.size+" فاتورة / عملية — "+selected.length+" سطر — "+money(total);
+ };
+ ["bulkInvoiceFrom","bulkInvoiceTo","bulkInvoiceType"].forEach(id=>$(id).addEventListener("change",update));
+ $("bulkInvoicePdfBtn").addEventListener("click",printInvoicesByPeriod);
+ update();
+}
+function printInvoicesByPeriod(){
+ const from=$("bulkInvoiceFrom")?.value||"",to=$("bulkInvoiceTo")?.value||"",type=$("bulkInvoiceType")?.value||"";
+ if(!from||!to)return toast("اختار تاريخ البداية والنهاية أولاً");
+ if(from>to)return toast("تاريخ البداية يجب أن يكون قبل تاريخ النهاية");
+ const filtered=(state.data.operations||[]).filter(x=>String(x.date||"")>=from&&String(x.date||"")<=to&&(!type||x.type===type));
+ const grouped=new Map();
+ for(const row of filtered){
+  const id=String(row.factureId||row.id);
+  if(!grouped.has(id))grouped.set(id,[]);
+  grouped.get(id).push(row);
+ }
+ if(!grouped.size)return toast("ما كايناش عمليات فهاد الفترة المحددة");
+ const invoices=[...grouped.entries()].map(([id,rows])=>({id,rows,first:rows[0],total:rows.reduce((s,x)=>s+(Number(x.total)||0),0)})).sort((a,b)=>String(a.first.date||"").localeCompare(String(b.first.date||"")));
+ const sales=invoices.filter(x=>x.first.type==="vente"),purchases=invoices.filter(x=>x.first.type==="achat");
+ const sum=list=>list.reduce((s,x)=>s+x.total,0),grandTotal=sum(invoices);
+ const typeLabel=type==="vente"?"فواتير البيع":type==="achat"?"فواتير الشراء":"فواتير البيع والشراء";
+ const pages=invoices.map((invoice,index)=>{
+  const first=invoice.first,isPurchase=first.type==="achat",ref=first.invoiceRef||invoice.id;
+  const lines=invoice.rows.map((x,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(x.produit)+'</td><td>'+esc(x.unite||"—")+'</td><td>'+esc(x.quantite)+'</td><td>'+money(x.prix)+'</td><td>'+money(x.total)+'</td></tr>').join("");
+  return '<section class="invoice-page"><header class="head"><div><div class="brand">منارة الحوز</div><div class="muted">وثيقة تفاصيل العملية التجارية</div></div><div class="tag">'+(isPurchase?"فاتورة شراء":"فاتورة بيع")+'</div></header><div class="meta"><div><strong>رقم الفاتورة:</strong> '+esc(ref)+'</div><div><strong>التاريخ:</strong> '+esc(first.date||"—")+'</div><div><strong>'+(isPurchase?"المورد:":"الزبون:")+'</strong> '+esc(isPurchase?(first.fournisseur||"—"):(first.customer||"—"))+'</div><div><strong>الموظف:</strong> '+esc(first.employe||"—")+'</div><div><strong>المنطقة:</strong> '+esc(first.zone||"—")+'</div><div><strong>حالة الأداء:</strong> '+esc(first.paiement||"—")+'</div></div><table><thead><tr><th>#</th><th>المنتج</th><th>الوحدة</th><th>الكمية</th><th>ثمن الوحدة</th><th>المجموع</th></tr></thead><tbody>'+lines+'</tbody></table><div class="total"><span>المجموع النهائي</span><span>'+money(invoice.total)+'</span></div><footer class="foot"><span>'+esc(typeLabel)+'</span><span>الفاتورة '+(index+1)+' من '+invoices.length+'</span></footer></section>';
+ }).join("");
+ const w=window.open("","_blank","width=1000,height=750");
+ if(!w)return toast("السماح بالنوافذ المنبثقة ضروري لإنشاء PDF");
+ const html='<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>فواتير مجمعة '+esc(from)+' - '+esc(to)+'</title><style>*{box-sizing:border-box}body{font-family:Arial,Tahoma,sans-serif;color:#17202a;margin:0;padding:24px;direction:rtl}.actions{margin-bottom:18px;text-align:left}button{padding:10px 20px;background:#17202a;color:#fff;border:0;border-radius:6px;cursor:pointer}.summary{padding:18px;border:2px solid #b58a35;border-radius:10px;margin-bottom:24px}.summary h1{margin:0 0 12px;font-size:24px}.summary-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.summary-grid div{padding:10px;background:#f4f5f7;border-radius:6px}.head{display:flex;justify-content:space-between;border-bottom:3px solid #b58a35;padding-bottom:18px;margin-bottom:22px}.brand{font-size:25px;font-weight:700}.muted{color:#667085;font-size:13px}.tag{border:1px solid #b58a35;padding:8px 14px;border-radius:8px;font-weight:bold}.meta{display:grid;grid-template-columns:1fr 1fr;gap:10px 28px;margin:20px 0}.meta div{padding:8px 0;border-bottom:1px solid #e5e7eb}table{width:100%;border-collapse:collapse;margin-top:22px}th,td{border:1px solid #d7dce2;padding:10px 8px;text-align:right;font-size:12px}th{background:#f2f4f7}.total{margin:20px 0 0 auto;width:300px;border:2px solid #b58a35;border-radius:8px;padding:14px;font-size:18px;font-weight:bold;display:flex;justify-content:space-between}.foot{margin-top:40px;display:flex;justify-content:space-between;color:#667085;font-size:12px}.invoice-page{break-before:page;page-break-before:always}.invoice-page:first-of-type{break-before:auto;page-break-before:auto}@page{size:A4;margin:14mm}@media print{body{padding:0}.actions{display:none}.summary{break-after:page;page-break-after:always}}</style></head><body><div class="actions"><button onclick="window.print()">طباعة / حفظ PDF</button></div><section class="summary"><h1>منارة الحوز — '+esc(typeLabel)+'</h1><p>الفترة: '+esc(from)+' إلى '+esc(to)+'</p><div class="summary-grid"><div>عدد الفواتير: <strong>'+invoices.length+'</strong></div><div>عدد فواتير البيع: <strong>'+sales.length+'</strong></div><div>مجموع البيع: <strong>'+money(sum(sales))+'</strong></div><div>عدد فواتير الشراء: <strong>'+purchases.length+'</strong></div><div>مجموع الشراء: <strong>'+money(sum(purchases))+'</strong></div><div>المجموع الإجمالي للعمليات: <strong>'+money(grandTotal)+'</strong></div></div></section>'+pages+'<script>window.addEventListener("load",()=>{setTimeout(()=>window.print(),350)})<\/script></body></html>';
+ w.document.open();w.document.write(html);w.document.close();
+}
+
 function printInvoice(id){
  const rows=(state.data.operations||[]).filter(x=>String(x.factureId)===String(id));
  if(!rows.length)return toast("العملية غير موجودة");
@@ -787,5 +838,6 @@ $("applyInvoiceLines").addEventListener("click",()=>{
 $("saleType").addEventListener("change",()=>{$("invoiceImport").classList.toggle("hidden",$("saleType").value!=="achat"||!isAdmin())});
 
 const today=new Date();$("expenseDate").value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,"0"),String(today.getDate()).padStart(2,"0")].join("-");$("saleDate").value=[today.getFullYear(),String(today.getMonth()+1).padStart(2,"0"),String(today.getDate()).padStart(2,"0")].join("-");
+initBulkInvoiceExport();
 initTheme();
 (async()=>{try{const me=await api("/me");state.user=me.user;if(state.user)showApp();else showLogin()}catch{showLogin()}})();

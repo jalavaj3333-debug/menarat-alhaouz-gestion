@@ -512,7 +512,7 @@ async function handle(request, env) {
     }
     const names = [...aggregated.keys()];
     const marks = names.map(() => "?").join(",");
-    const found = await env.DB.prepare(`SELECT name,unit,price,current_stock FROM products WHERE active=1 AND name IN (${marks})`).bind(...names).all();
+    const found = await env.DB.prepare(`SELECT id,name,unit,price,current_stock FROM products WHERE active=1 AND name IN (${marks})`).bind(...names).all();
     const productMap = new Map((found.results || []).map(p => [p.name.toLocaleLowerCase("en"), p]));
     if (productMap.size !== names.length) return json({ error: "One or more products do not exist" }, 400);
     const lines = [];

@@ -554,8 +554,8 @@ async function handle(request, env) {
         const existing = await env.DB.prepare("SELECT id,active FROM products WHERE name=? COLLATE NOCASE").bind(name).first();
         if (existing?.active === 1) return json({ error: "هذا المنتج مسجل من قبل. استعمل تعديل المنتج بدل إضافته مرة أخرى." }, 409);
         if (existing) {
-          await env.DB.prepare("UPDATE products SET unit=?,price=?,opening_stock=?,current_stock=?,supplier_name=?,active=1 WHERE id=? AND active=0")
-            .bind(unit,price,stock,stock,supplierName,existing.id).run();
+          await env.DB.prepare("UPDATE products SET active=1 WHERE id=? AND active=0")
+            .bind(existing.id).run();
           return json({ ok:true, id:existing.id, restored:true }, 200);
         }
         await env.DB.prepare("INSERT INTO products(id,name,unit,price,opening_stock,current_stock,supplier_name) VALUES(?,?,?,?,?,?,?)")

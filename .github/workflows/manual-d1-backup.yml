@@ -1,6 +1,11 @@
 name: Manual D1 SQL Backup
 
 on:
+  push:
+    branches:
+      - cloudflare-migration
+    paths:
+      - ".github/backup-now"
   workflow_dispatch:
 
 permissions:

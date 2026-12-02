@@ -1,0 +1,48 @@
+name: Daily D1 SQL Backup
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Export menarat-staging
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Export remote D1 database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          mkdir -p backup
+          npx --yes wrangler@4 d1 export menarat-staging --remote --output="backup/menarat-staging-${GITHUB_RUN_ID}.sql" --skip-confirmation
+
+      - name: Verify SQL backup file
+        run: |
+          FILE="backup/menarat-staging-${GITHUB_RUN_ID}.sql"
+          test -s "$FILE"
+          grep -qi "CREATE TABLE" "$FILE"
+          echo "Backup file created and contains table schema."
+          echo "SQL file size: $(wc -c < "$FILE") bytes"
+          echo "Table definitions: $(grep -ci "CREATE TABLE" "$FILE")"
+
+      - name: Upload backup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: menarat-staging-sql-backup-${{ github.run_id }}
+          path: backup/menarat-staging-${GITHUB_RUN_ID}.sql
+          if-no-files-found: error
+          retention-days: 30

@@ -245,9 +245,15 @@ function initBulkInvoiceExport(){
  const monthStart=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),"01"].join("-");
  $("bulkInvoiceFrom").value=monthStart;$("bulkInvoiceTo").value=today;
  const supplierSelect=$("bulkInvoiceSupplier");
- const supplierNames=new Set([...(state.data.fournisseurs||[]).map(x=>typeof x==="string"?x:(x.nom||x.name||"")),...(state.data.operations||[]).filter(x=>x.type==="achat").map(x=>x.fournisseur||"")].filter(Boolean));
- [...supplierNames].sort((a,b)=>String(a).localeCompare(String(b),"ar")).forEach(name=>supplierSelect.add(new Option(name,name)));
+ const refreshSupplierOptions=()=>{
+  const previous=supplierSelect.value;
+  const supplierNames=new Set([...(state.data.fournisseurs||[]).map(x=>typeof x==="string"?x:(x.nom||x.name||x.fournisseur||"")),...(state.data.operations||[]).filter(x=>x.type==="achat").map(x=>x.fournisseur||"")].map(x=>String(x||"").trim()).filter(Boolean));
+  supplierSelect.replaceChildren(new Option("جميع الموردين",""));
+  [...supplierNames].sort((a,b)=>a.localeCompare(b,"ar")).forEach(name=>supplierSelect.add(new Option(name,name)));
+  if([...supplierSelect.options].some(option=>option.value===previous))supplierSelect.value=previous;
+ };
  const update=()=>{
+  refreshSupplierOptions();
   const from=$("bulkInvoiceFrom").value,to=$("bulkInvoiceTo").value,type=$("bulkInvoiceType").value,supplier=supplierSelect.value;
   supplierSelect.disabled=type==="vente";
   if(from&&to&&from>to){$("bulkInvoiceStatus").textContent="تاريخ البداية يجب أن يكون قبل تاريخ النهاية.";return}

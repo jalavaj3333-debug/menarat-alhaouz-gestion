@@ -38,12 +38,13 @@ function isAdmin(){return state.user?.role==="admin"}
 function setRoleUI(){document.querySelectorAll(".admin-only").forEach(el=>el.classList.toggle("hidden",!isAdmin()));$("userName").textContent=state.user?.displayName||"";$("userRole").textContent=isAdmin()?"مدير النظام":"موظف";$("saleType").querySelector('option[value="achat"]').hidden=!isAdmin()}
 function showLogin(){ $("loginView").classList.remove("hidden");$("appView").classList.add("hidden") }
 function showApp(){ $("loginView").classList.add("hidden");$("appView").classList.remove("hidden");setRoleUI();go("overview");loadState() }
-async function loadState(){try{state.data=await api("/state");renderAll();updateSaleType()}catch(e){toast(e.message)}}
+async function loadState(){try{state.data=await api("/state");await syncNotificationState();renderAll();updateSaleType()}catch(e){toast(e.message)}}
 function go(page){document.querySelectorAll(".page").forEach(p=>p.classList.add("hidden"));$("page-"+page)?.classList.remove("hidden");document.querySelectorAll(".nav-item").forEach(b=>b.classList.toggle("active",b.dataset.page===page));const names={overview:"الرئيسية",bilan:"الحصيلة Bilan",expenses:"المصاريف",debts:"الديون",cash:"الصندوق النقدي",notifications:"مركز الإشعارات",backups:"النسخ الاحتياطي",customers:"إدارة الزبائن",products:"المنتجات والمخزون","stock-alerts":"تنبيهات المخزون",sales:"تسجيل عملية",history:"الفواتير والعمليات",employees:"الموظفون",zones:"المناطق",suppliers:"الموردون"};$("pageTitle").textContent=names[page]||"الرئيسية"}
 function table(headers,rows){if(!rows.length)return '<p class="muted">لا توجد بيانات مسجلة حالياً.</p>';return '<table class="data-table"><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join("")+'</tr></thead><tbody>'+rows.join("")+'</tbody></table>'}
 
 const NOTIFICATION_STORAGE_KEY="menarat-notifications-v1";
 let notificationFilter="all";
+let notificationSyncReady=false;
 function readNotificationState(){
  try{return JSON.parse(localStorage.getItem(NOTIFICATION_STORAGE_KEY+":"+(state.user?.id||"guest"))||'{"read":[],"dismissed":[]}')}
  catch{return {read:[],dismissed:[]}}
@@ -51,6 +52,17 @@ function readNotificationState(){
 function saveNotificationState(value){
  try{localStorage.setItem(NOTIFICATION_STORAGE_KEY+":"+(state.user?.id||"guest"),JSON.stringify(value))}
  catch{}
+ if(notificationSyncReady)api("/notifications",{method:"POST",body:JSON.stringify(value)}).catch(()=>{});
+}
+async function syncNotificationState(){
+ notificationSyncReady=false;
+ try{
+  const remote=await api("/notifications"),local=readNotificationState();
+  const merged={read:[...new Set([...(remote.read||[]),...(local.read||[])])].slice(-1000),dismissed:[...new Set([...(remote.dismissed||[]),...(local.dismissed||[])])].slice(-1000)};
+  try{localStorage.setItem(NOTIFICATION_STORAGE_KEY+":"+(state.user?.id||"guest"),JSON.stringify(merged))}catch{}
+  notificationSyncReady=true;
+  await api("/notifications",{method:"POST",body:JSON.stringify(merged)});
+ }catch{notificationSyncReady=false;}
 }
 function buildNotifications(){
  const data=state.data||{},items=[],now=new Date(),todayKey=[now.getFullYear(),String(now.getMonth()+1).padStart(2,"0"),String(now.getDate()).padStart(2,"0")].join("-");
@@ -411,7 +423,7 @@ $("cashForm").addEventListener("submit",async e=>{
 $("expenseForm").addEventListener("submit",async e=>{e.preventDefault();const payload={date:$("expenseDate").value,category:$("expenseCategory").value,description:$("expenseDescription").value,amount:Number($("expenseAmount").value)};if(!payload.date||!Number.isFinite(payload.amount)||payload.amount<=0)return toast("تأكد من التاريخ والمبلغ");try{await api("/expenses",{method:"POST",body:JSON.stringify(payload)});$("expenseAmount").value="";$("expenseDescription").value="";await loadState();toast("تسجل المصروف بنجاح")}catch(err){toast(err.message)}});
 async function deleteExpense(id){if(!confirm("واش متأكد من حذف هاد المصروف؟"))return;try{await api("/expenses/"+encodeURIComponent(id),{method:"DELETE"});await loadState();toast("تحذف المصروف")}catch(err){toast(err.message)}}
 $("loginForm").addEventListener("submit",async e=>{e.preventDefault();$("loginError").textContent="";try{const result=await api("/login",{method:"POST",body:JSON.stringify({email:$("email").value,password:$("password").value})});state.user=result.user;showApp()}catch(err){$("loginError").textContent=err.message}});
-$("logoutBtn").onclick=async()=>{try{await api("/logout",{method:"POST",body:"{}"})}catch{}state.user=null;showLogin()};
+$("logoutBtn").onclick=async()=>{try{await api("/logout",{method:"POST",body:"{}"})}catch{}state.user=null;notificationSyncReady=false;showLogin()};
 $("mainNav").addEventListener("click",e=>{const b=e.target.closest("[data-page]");if(b)go(b.dataset.page)});
 $("downloadBackupBtn")?.addEventListener("click",async()=>{
  const button=$("downloadBackupBtn"),status=$("backupStatus");

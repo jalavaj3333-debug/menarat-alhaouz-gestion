@@ -867,3 +867,20 @@ body.dark-mode .product-import,body.dark-mode .product-import-row{background:var
 .inventory-filters{margin:14px 0;align-items:center}
 .inventory-reason{display:block;margin-top:4px}
 @media(max-width:720px){.inventory-movement-stats{grid-template-columns:1fr 1fr}.inventory-filters{display:grid;grid-template-columns:1fr 1fr}.inventory-filters input{min-width:0}}
+
+
+/* Sidebar: keep every navigation item reachable on shorter screens */
+@media(min-width:721px){
+  .sidebar{
+    overflow-y:auto;
+    overflow-x:hidden;
+    overscroll-behavior:contain;
+    scrollbar-width:thin;
+    scrollbar-color:#65748a transparent;
+  }
+  .sidebar nav{
+    flex:0 0 auto;
+    min-height:0;
+  }
+  .sidebar-bottom{flex:0 0 auto}
+}

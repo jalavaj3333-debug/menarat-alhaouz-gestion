@@ -176,6 +176,27 @@ async function handle(request, env) {
   }
   if (!user) return json({ error: "Authentication required" }, 401);
 
+  if (path === "/api/notifications" && (request.method === "GET" || request.method === "POST")) {
+    await env.DB.prepare("CREATE TABLE IF NOT EXISTS notification_preferences (user_id TEXT PRIMARY KEY, read_ids TEXT NOT NULL DEFAULT '[]', dismissed_ids TEXT NOT NULL DEFAULT '[]', updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')))").run();
+    if (request.method === "GET") {
+      const row = await env.DB.prepare("SELECT read_ids,dismissed_ids FROM notification_preferences WHERE user_id=?").bind(user.id).first();
+      const parseIds = value => { try { const parsed=JSON.parse(value||"[]"); return Array.isArray(parsed)?parsed.filter(x=>typeof x==="string"):[]; } catch { return []; } };
+      return json({ read:parseIds(row?.read_ids), dismissed:parseIds(row?.dismissed_ids) });
+    }
+    if (!sameOrigin(request, env)) return json({ error: "Origin rejected" }, 403);
+    const data = await body(request);
+    const validIds = value => Array.isArray(value) && value.length <= 1000 && value.every(x=>typeof x==="string" && x.length>0 && x.length<=240);
+    if (!validIds(data.read) || !validIds(data.dismissed)) return json({ error: "Invalid notification state" }, 400);
+    const current = await env.DB.prepare("SELECT read_ids,dismissed_ids FROM notification_preferences WHERE user_id=?").bind(user.id).first();
+    const parseIds = value => { try { const parsed=JSON.parse(value||"[]"); return Array.isArray(parsed)?parsed.filter(x=>typeof x==="string"):[]; } catch { return []; } };
+    const mergeIds = (oldIds,newIds) => [...new Set([...oldIds,...newIds])].slice(-1000);
+    const read = mergeIds(parseIds(current?.read_ids),data.read);
+    const dismissed = mergeIds(parseIds(current?.dismissed_ids),data.dismissed);
+    await env.DB.prepare("INSERT INTO notification_preferences(user_id,read_ids,dismissed_ids) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET read_ids=excluded.read_ids,dismissed_ids=excluded.dismissed_ids,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')")
+      .bind(user.id,JSON.stringify(read),JSON.stringify(dismissed)).run();
+    return json({ ok:true, read, dismissed });
+  }
+
   if (path === "/api/backup" && request.method === "GET") {
     if (!requireAdmin(user)) return json({ error: "Admin permission required" }, 403);
     await env.DB.prepare("CREATE TABLE IF NOT EXISTS invoice_edit_history (id TEXT PRIMARY KEY, invoice_id TEXT NOT NULL, editor_user_id TEXT NOT NULL, edited_at TEXT NOT NULL, before_json TEXT NOT NULL, after_json TEXT NOT NULL)").run();

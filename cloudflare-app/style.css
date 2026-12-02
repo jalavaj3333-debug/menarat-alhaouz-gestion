@@ -884,3 +884,10 @@ body.dark-mode .product-import,body.dark-mode .product-import-row{background:var
   }
   .sidebar-bottom{flex:0 0 auto}
 }
+
+
+/* Audit log */
+.audit-filters{margin:14px 0;align-items:center}
+.audit-filters input,.audit-filters select{min-width:150px}
+#page-audit-logs .data-table td{vertical-align:top}
+@media(max-width:720px){.audit-filters{display:grid;grid-template-columns:1fr 1fr}.audit-filters input,.audit-filters select{min-width:0}}

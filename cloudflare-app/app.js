@@ -252,6 +252,7 @@ function initBulkInvoiceExport(){
   [...supplierNames].sort((a,b)=>a.localeCompare(b,"ar")).forEach(name=>supplierSelect.add(new Option(name,name)));
   if([...supplierSelect.options].some(option=>option.value===previous))supplierSelect.value=previous;
  };
+ supplierSelect.addEventListener("focus",refreshSupplierOptions);
  const update=()=>{
   refreshSupplierOptions();
   const from=$("bulkInvoiceFrom").value,to=$("bulkInvoiceTo").value,type=$("bulkInvoiceType").value,supplier=supplierSelect.value;

@@ -525,6 +525,7 @@ async function handle(request, env) {
     }
     const invoiceId = crypto.randomUUID();
     const invoiceRef = clean(data.invoiceRef || ("FAC-" + Date.now()), 80);
+    if (!invoiceRef) return json({ error: "رقم الفاتورة مطلوب" }, 400);
     const payment = type === "vente" ? clean(data.payment || "Payé", 30) : "-";
     const statements = [];
     const shortageParts = names.map(() => "(name=? AND current_stock < ?)");
@@ -534,8 +535,10 @@ async function handle(request, env) {
       ? ` AND NOT EXISTS (SELECT 1 FROM products WHERE ${shortageParts.join(" OR ")})`
       : "";
     statements.push(env.DB.prepare(`INSERT INTO invoices(id,invoice_ref,type,operation_date,month_key,employee_name,employee_user_id,supplier_name,zone_name,payment_status,created_at_ms,customer_name)
-      SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE 1=1${stockCondition}`).bind(
-        invoiceId, invoiceRef, type, date, date.slice(0,7), employeeName, employeeUserId, supplier, zone, payment, Date.now(), customerName, ...(type === "vente" ? shortageArgs : [])
+      SELECT ?,?,?,?,?,?,?,?,?,?,?,? WHERE NOT EXISTS (
+        SELECT 1 FROM invoices WHERE lower(trim(invoice_ref))=lower(trim(?)) AND deleted_at IS NULL
+      )${stockCondition}`).bind(
+        invoiceId, invoiceRef, type, date, date.slice(0,7), employeeName, employeeUserId, supplier, zone, payment, Date.now(), customerName, invoiceRef, ...(type === "vente" ? shortageArgs : [])
       ));
     for (const [name, qty] of aggregated) {
       const product = productMap.get(name.toLocaleLowerCase("en"));
@@ -556,7 +559,11 @@ async function handle(request, env) {
     }
     const results = await env.DB.batch(statements);
     const invoiceCreated = Number(results?.[0]?.meta?.changes || 0) === 1;
-    if (!invoiceCreated) return json({ error: "Insufficient stock or invoice could not be saved" }, 409);
+    if (!invoiceCreated) {
+      const duplicate = await env.DB.prepare("SELECT id FROM invoices WHERE lower(trim(invoice_ref))=lower(trim(?)) AND deleted_at IS NULL LIMIT 1").bind(invoiceRef).first();
+      if (duplicate) return json({ error: "رقم الفاتورة مستعمل من قبل. استعمل رقماً آخر." }, 409);
+      return json({ error: "Insufficient stock or invoice could not be saved" }, 409);
+    }
     await auditLog(env,user,"create","invoice",invoiceId,`فاتورة ${type==="achat"?"شراء":"بيع"} ${invoiceRef} — ${lines.length} سطر`);
     return json({ ok: true, invoiceId, invoiceRef, lines: lines.length }, 201);
   }

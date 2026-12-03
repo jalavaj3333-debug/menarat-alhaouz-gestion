@@ -1,0 +1,62 @@
+name: Test D1 Restore (Isolated Database)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  restore-test:
+    name: Restore backup into menarat-restore-test only
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Download the verified backup artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: menarat-staging-sql-backup-47059559752
+          path: backup
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: 47059559752
+
+      - name: Verify backup file
+        shell: bash
+        run: |
+          set -euo pipefail
+          FILE="backup/menarat-staging-47059559752.sql"
+          test -s "$FILE"
+          grep -qi "CREATE TABLE" "$FILE"
+          echo "Backup SQL exists and contains table definitions."
+          echo "SQL bytes: $(wc -c < "$FILE")"
+          echo "Table definitions: $(grep -ci "CREATE TABLE" "$FILE")"
+
+      - name: Restore into isolated D1 test database
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --file="backup/menarat-staging-47059559752.sql"
+
+      - name: Verify restored tables and records
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "=== Table count (expected 21) ==="
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+          echo "=== Key record counts ==="
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT 'products' AS table_name, COUNT(*) AS rows FROM products UNION ALL SELECT 'invoices', COUNT(*) FROM invoices UNION ALL SELECT 'invoice_lines', COUNT(*) FROM invoice_lines UNION ALL SELECT 'employees', COUNT(*) FROM employees UNION ALL SELECT 'suppliers', COUNT(*) FROM suppliers UNION ALL SELECT 'zones', COUNT(*) FROM zones;"
+          echo "=== Foreign key check ==="
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="PRAGMA foreign_key_check;"

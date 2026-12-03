@@ -54,9 +54,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          echo "=== Table count (expected 21) ==="
+          echo "=== Restored table count (expected at least 21) ==="
           npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';"
-          echo "=== Key record counts ==="
-          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT 'products' AS table_name, COUNT(*) AS rows FROM products UNION ALL SELECT 'invoices', COUNT(*) FROM invoices UNION ALL SELECT 'invoice_lines', COUNT(*) FROM invoice_lines UNION ALL SELECT 'employees', COUNT(*) FROM employees UNION ALL SELECT 'suppliers', COUNT(*) FROM suppliers UNION ALL SELECT 'zones', COUNT(*) FROM zones;"
-          echo "=== Foreign key check ==="
+          echo "=== Key record counts (run separately to avoid D1 compound SELECT limits) ==="
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS products FROM products;"
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS invoices FROM invoices;"
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS invoice_lines FROM invoice_lines;"
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS employees FROM employees;"
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS suppliers FROM suppliers;"
+          npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="SELECT COUNT(*) AS zones FROM zones;"
+          echo "=== Foreign key check (empty result means no violations) ==="
           npx --yes wrangler@4 d1 execute menarat-restore-test --remote --command="PRAGMA foreign_key_check;"

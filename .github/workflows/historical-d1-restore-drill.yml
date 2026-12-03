@@ -1,0 +1,179 @@
+name: Historical D1 Backup Restore Drill
+
+on:
+  workflow_dispatch:
+    inputs:
+      backup_run_id:
+        description: "Successful Daily D1 SQL Backup run ID to restore in isolation"
+        required: true
+        type: string
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  historical-restore-test:
+    name: Restore a selected historical backup into a temporary D1 database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      GH_TOKEN: ${{ github.token }}
+      BACKUP_RUN_ID: ${{ inputs.backup_run_id }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+
+      - name: Validate selected backup run and artifact
+        id: validate_backup
+        run: |
+          set -euo pipefail
+          if [[ ! "$BACKUP_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "backup_run_id must contain digits only."
+            exit 1
+          fi
+
+          RUN_JSON=$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$BACKUP_RUN_ID")
+          echo "$RUN_JSON" | jq -e '
+            .path == ".github/workflows/daily-d1-backup.yml" and
+            .status == "completed" and .conclusion == "success"
+          ' >/dev/null || {
+            echo "Selected run is not a successful Daily D1 SQL Backup run."
+            exit 1
+          }
+
+          ARTIFACTS=$(curl --fail-with-body --silent --show-error \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/$GITHUB_REPOSITORY/actions/runs/$BACKUP_RUN_ID/artifacts")
+          EXPECTED_NAME="menarat-staging-sql-backup-$BACKUP_RUN_ID"
+          echo "$ARTIFACTS" | jq -e --arg name "$EXPECTED_NAME" '
+            any(.artifacts[]; .name == $name and .expired == false)
+          ' >/dev/null || {
+            echo "The expected backup artifact is missing or expired."
+            exit 1
+          }
+          echo "artifact_name=$EXPECTED_NAME" >> "$GITHUB_OUTPUT"
+          echo "Verified successful backup run $BACKUP_RUN_ID and artifact $EXPECTED_NAME."
+
+      - name: Download selected historical backup artifact
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ steps.validate_backup.outputs.artifact_name }}
+          run-id: ${{ inputs.backup_run_id }}
+          github-token: ${{ github.token }}
+          path: historical-artifact
+
+      - name: Validate downloaded SQL before creating test database
+        run: |
+          set -euo pipefail
+          SQL_FILE=$(find historical-artifact -type f -name "*.sql" -print -quit)
+          if [[ -z "$SQL_FILE" || ! -s "$SQL_FILE" ]]; then
+            echo "Downloaded artifact does not contain a non-empty SQL file."
+            exit 1
+          fi
+          mkdir -p backup
+          cp "$SQL_FILE" backup/historical.sql
+          python3 - <<'PY'
+          import pathlib, sqlite3
+          path = pathlib.Path("backup/historical.sql")
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(path.read_text(encoding="utf-8"))
+              integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+              print("Historical backup SQLite integrity_check:", integrity)
+              if integrity != "ok":
+                  raise SystemExit("Historical backup failed integrity_check.")
+              required = {"products", "invoices", "invoice_lines", "employees", "suppliers", "zones"}
+              tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+              missing = required - tables
+              if missing:
+                  raise SystemExit("Missing required tables: " + ", ".join(sorted(missing)))
+              print("Historical backup user tables:", len(tables))
+              for table in sorted(required):
+                  count = db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                  print(f"{table}: {count} rows")
+              violations = list(db.execute("PRAGMA foreign_key_check"))
+              print("Historical backup foreign-key violations:", len(violations))
+              if violations:
+                  raise SystemExit("Historical backup contains foreign-key violations.")
+              print("Historical backup validation passed.")
+          finally:
+              db.close()
+          PY
+
+      - name: Create a uniquely named temporary D1 database
+        id: create_db
+        run: |
+          set -euo pipefail
+          DB_NAME="menarat-historical-restore-$GITHUB_RUN_ID"
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n --arg name "$DB_NAME" '{name:$name}')")
+          echo "$RESPONSE" | jq -e '.success == true' >/dev/null
+          DB_ID=$(echo "$RESPONSE" | jq -er '.result.uuid')
+          echo "db_name=$DB_NAME" >> "$GITHUB_OUTPUT"
+          echo "db_id=$DB_ID" >> "$GITHUB_OUTPUT"
+          echo "Created isolated historical restore database: $DB_NAME"
+
+      - name: Import historical SQL into temporary database
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 execute "${{ steps.create_db.outputs.db_name }}" --remote --file="backup/historical.sql"
+
+      - name: Export restored test database and verify integrity
+        run: |
+          set -euo pipefail
+          mkdir -p restored
+          npx --yes wrangler@4 d1 export "${{ steps.create_db.outputs.db_name }}" --remote --output="restored/after-restore.sql" --skip-confirmation
+          python3 - <<'PY'
+          import pathlib, sqlite3
+          path = pathlib.Path("restored/after-restore.sql")
+          if not path.exists() or path.stat().st_size == 0:
+              raise SystemExit("Could not export restored temporary database.")
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(path.read_text(encoding="utf-8"))
+              integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+              print("Restored D1 SQLite integrity_check:", integrity)
+              if integrity != "ok":
+                  raise SystemExit("Restored database failed integrity_check.")
+              required = {"products", "invoices", "invoice_lines", "employees", "suppliers", "zones"}
+              tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+              missing = required - tables
+              if missing:
+                  raise SystemExit("Restored database is missing: " + ", ".join(sorted(missing)))
+              print("Restored user tables:", len(tables))
+              for table in sorted(required):
+                  print(f"{table}: {db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]} rows")
+              violations = list(db.execute("PRAGMA foreign_key_check"))
+              print("Restored foreign-key violations:", len(violations))
+              if violations:
+                  raise SystemExit("Restored database contains foreign-key violations.")
+              print("Historical restore drill passed.")
+          finally:
+              db.close()
+          PY
+
+      - name: Delete temporary historical restore database (always)
+        if: always() && steps.create_db.outputs.db_id != ''
+        run: |
+          set -euo pipefail
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --request DELETE \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/d1/database/${{ steps.create_db.outputs.db_id }}" \
+            -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN")
+          echo "$RESPONSE" | jq -e '.success == true' >/dev/null
+          echo "Temporary historical restore database deleted."

@@ -124,20 +124,32 @@ jobs:
             --data "$(jq -n --arg name "$DB_NAME" '{name:$name}')")
           echo "$RESPONSE" | jq -e '.success == true' >/dev/null
           DB_ID=$(echo "$RESPONSE" | jq -er '.result.uuid')
+          # Use a temporary Wrangler config that points ONLY to the newly-created test DB.
+          # This prevents Wrangler from resolving the repository's production/staging D1 binding.
+          cat > historical-wrangler.toml <<EOF
+          name = "menarat-historical-restore-test"
+          compatibility_date = "2026-11-26"
+
+          [[d1_databases]]
+          binding = "DB"
+          database_name = "$DB_NAME"
+          database_id = "$DB_ID"
+          EOF
           echo "db_name=$DB_NAME" >> "$GITHUB_OUTPUT"
           echo "db_id=$DB_ID" >> "$GITHUB_OUTPUT"
           echo "Created isolated historical restore database: $DB_NAME"
+          echo "Prepared temporary Wrangler config targeting only this database."
 
       - name: Import historical SQL into temporary database
         run: |
           set -euo pipefail
-          npx --yes wrangler@4 d1 execute "${{ steps.create_db.outputs.db_name }}" --remote --file="backup/historical.sql"
+          npx --yes wrangler@4 d1 execute "${{ steps.create_db.outputs.db_name }}" --remote --config historical-wrangler.toml --file="backup/historical.sql"
 
       - name: Export restored test database and verify integrity
         run: |
           set -euo pipefail
           mkdir -p restored
-          npx --yes wrangler@4 d1 export "${{ steps.create_db.outputs.db_name }}" --remote --output="restored/after-restore.sql" --skip-confirmation
+          npx --yes wrangler@4 d1 export "${{ steps.create_db.outputs.db_name }}" --remote --config historical-wrangler.toml --output="restored/after-restore.sql" --skip-confirmation
           python3 - <<'PY'
           import pathlib, sqlite3
           path = pathlib.Path("restored/after-restore.sql")

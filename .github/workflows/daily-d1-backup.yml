@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   backup:
-    name: Export menarat-staging
+    name: Export and validate menarat-staging
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -30,14 +30,55 @@ jobs:
           mkdir -p backup
           npx --yes wrangler@4 d1 export menarat-staging --remote --output="backup/menarat-staging-${GITHUB_RUN_ID}.sql" --skip-confirmation
 
-      - name: Verify SQL backup file
+      - name: Validate backup database integrity and contents
         run: |
-          FILE="backup/menarat-staging-${GITHUB_RUN_ID}.sql"
-          test -s "$FILE"
-          grep -qi "CREATE TABLE" "$FILE"
-          echo "Backup file created and contains table schema."
-          echo "SQL file size: $(wc -c < "$FILE") bytes"
-          echo "Table definitions: $(grep -ci "CREATE TABLE" "$FILE")"
+          python3 - <<'PY'
+          import pathlib
+          import sqlite3
+
+          path = pathlib.Path("backup/menarat-staging-${GITHUB_RUN_ID}.sql")
+          sql = path.read_text(encoding="utf-8")
+          if not sql.strip():
+              raise SystemExit("Backup SQL file is empty.")
+
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(sql)
+
+              integrity = db.execute("PRAGMA integrity_check;").fetchone()[0]
+              print(f"SQLite integrity_check: {integrity}")
+              if integrity.lower() != "ok":
+                  raise SystemExit("Backup database failed SQLite integrity_check.")
+
+              tables = {
+                  row[0] for row in db.execute(
+                      "SELECT name FROM sqlite_schema WHERE type='table' "
+                      "AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%';"
+                  )
+              }
+              required = {
+                  "products", "invoices", "invoice_lines",
+                  "employees", "suppliers", "zones"
+              }
+              missing = sorted(required - tables)
+              if missing:
+                  raise SystemExit(f"Missing required tables: {', '.join(missing)}")
+
+              print(f"User tables found: {len(tables)}")
+              for table in sorted(required):
+                  count = db.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0]
+                  print(f"{table}: {count} rows")
+
+              violations = list(db.execute("PRAGMA foreign_key_check;"))
+              print(f"Foreign-key violations: {len(violations)}")
+              if violations:
+                  raise SystemExit("Backup contains foreign-key violations.")
+
+              print(f"Validated SQL file size: {path.stat().st_size} bytes")
+              print("Backup validation passed.")
+          finally:
+              db.close()
+          PY
 
       - name: Upload backup artifact
         uses: actions/upload-artifact@v4

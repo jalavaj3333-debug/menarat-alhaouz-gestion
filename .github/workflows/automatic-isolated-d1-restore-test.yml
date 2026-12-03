@@ -1,0 +1,103 @@
+name: Automatic Isolated D1 Restore Test
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  restore-test:
+    name: Restore latest production export into a temporary D1 database
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Export and locally validate current production backup
+        run: |
+          set -euo pipefail
+          mkdir -p backup
+          npx --yes wrangler@4 d1 export menarat-staging --remote --output="backup/restore-test-${GITHUB_RUN_ID}.sql" --skip-confirmation
+          python3 - <<'PY'
+          import os, pathlib, sqlite3
+          path = pathlib.Path("backup") / f"restore-test-{os.environ['GITHUB_RUN_ID']}.sql"
+          sql = path.read_text(encoding="utf-8")
+          if not sql.strip():
+              raise SystemExit("Export is empty.")
+          db = sqlite3.connect(":memory:")
+          try:
+              db.executescript(sql)
+              integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
+              print("SQLite integrity_check:", integrity)
+              if integrity != "ok":
+                  raise SystemExit("Export integrity check failed.")
+              required = {"products", "invoices", "invoice_lines", "employees", "suppliers", "zones"}
+              tables = {r[0] for r in db.execute("SELECT name FROM sqlite_schema WHERE type='table'")}
+              missing = required - tables
+              if missing:
+                  raise SystemExit("Missing tables: " + ", ".join(sorted(missing)))
+              for table in sorted(required):
+                  print(f"{table}: {db.execute(f'SELECT COUNT(*) FROM \"{table}\"').fetchone()[0]}")
+              violations = list(db.execute("PRAGMA foreign_key_check"))
+              print("Foreign-key violations:", len(violations))
+              if violations:
+                  raise SystemExit("Export has foreign-key violations.")
+          finally:
+              db.close()
+          PY
+
+      - name: Create a uniquely named temporary D1 database
+        id: create_db
+        run: |
+          set -euo pipefail
+          DB_NAME="menarat-restore-check-${GITHUB_RUN_ID}"
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            --data "$(jq -n --arg name "$DB_NAME" '{name:$name}')")
+          echo "$RESPONSE" | jq -e '.success == true' >/dev/null
+          DB_ID=$(echo "$RESPONSE" | jq -er '.result.uuid')
+          echo "db_name=$DB_NAME" >> "$GITHUB_OUTPUT"
+          echo "db_id=$DB_ID" >> "$GITHUB_OUTPUT"
+          echo "Created isolated test database: $DB_NAME"
+
+      - name: Import export into temporary database
+        run: |
+          set -euo pipefail
+          npx --yes wrangler@4 d1 execute "${{ steps.create_db.outputs.db_name }}" --remote --file="backup/restore-test-${GITHUB_RUN_ID}.sql"
+
+      - name: Verify restored tables and key queries
+        run: |
+          set -euo pipefail
+          DB="${{ steps.create_db.outputs.db_name }}"
+          for TABLE in products invoices invoice_lines employees suppliers zones; do
+            echo "=== Verify table: $TABLE ==="
+            npx --yes wrangler@4 d1 execute "$DB" --remote --command="SELECT COUNT(*) AS row_count FROM \"$TABLE\";"
+          done
+          echo "=== Foreign-key validation query ==="
+          npx --yes wrangler@4 d1 execute "$DB" --remote --command="PRAGMA foreign_key_check;"
+          echo "Restore import and verification queries completed."
+
+      - name: Delete temporary test database (always)
+        if: always() && steps.create_db.outputs.db_id != ''
+        run: |
+          set -euo pipefail
+          RESPONSE=$(curl --fail-with-body --silent --show-error \
+            --request DELETE \
+            "https://api.cloudflare.com/client/v4/accounts/${CLOUDFLARE_ACCOUNT_ID}/d1/database/${{ steps.create_db.outputs.db_id }}" \
+            -H "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}")
+          echo "$RESPONSE" | jq -e '.success == true' >/dev/null
+          echo "Temporary restore-test database deleted."

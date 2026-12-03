@@ -557,10 +557,11 @@ $("refreshAutomatedBackupBtn")?.addEventListener("click",async()=>{
   if(!run){status.textContent="ما كاين حتى تشغيل مسجل لهذا الـ workflow.";return}
   const date=run.updated_at||run.created_at;
   const stamp=date?new Date(date).toLocaleString("ar-MA"):"تاريخ غير متوفر";
-  let label="الحالة: "+(run.status||"غير معروفة");
-  if(run.status==="completed")label=run.conclusion==="success"?"آخر نسخة آلية ناجحة":"آخر تشغيل انتهى: "+(run.conclusion||"بدون نتيجة");
-  else if(run.status==="in_progress")label="النسخ الآلي قيد التنفيذ حالياً";
-  else if(run.status==="queued")label="النسخ الآلي في قائمة الانتظار";
+  const trigger=run.event==="schedule"?"تشغيل مجدول":run.event==="workflow_dispatch"?"تشغيل يدوي":run.event==="push"?"تشغيل بعد تحديث مخصص":"تشغيل ("+(run.event||"غير معروف")+")";
+  let label=trigger+" — الحالة: "+(run.status||"غير معروفة");
+  if(run.status==="completed")label=trigger+" — "+(run.conclusion==="success"?"اكتمل بنجاح":"انتهى دون نجاح: "+(run.conclusion||"بدون نتيجة"));
+  else if(run.status==="in_progress")label=trigger+" — قيد التنفيذ حالياً";
+  else if(run.status==="queued")label=trigger+" — في قائمة الانتظار";
   status.textContent=label+" — "+stamp+" — Run #"+run.run_number;
   if(typeof run.html_url==="string"&&run.html_url.startsWith("https://github.com/")){
    link.href=run.html_url;link.hidden=false;

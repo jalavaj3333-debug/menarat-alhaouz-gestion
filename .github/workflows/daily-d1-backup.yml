@@ -43,6 +43,6 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: menarat-staging-sql-backup-${{ github.run_id }}
-          path: backup/menarat-staging-${GITHUB_RUN_ID}.sql
+          path: backup/menarat-staging-${{ github.run_id }}.sql
           if-no-files-found: error
           retention-days: 30

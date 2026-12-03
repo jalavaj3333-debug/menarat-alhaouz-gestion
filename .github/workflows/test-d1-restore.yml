@@ -25,8 +25,8 @@ jobs:
         run: |
           set -euo pipefail
           DB="menarat-restore-test"
-          echo "=== Restored table count (expected at least 21) ==="
-          npx --yes wrangler@4 d1 execute "$DB" --remote --command="SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%';"
+          echo "=== User table count (expected 21; excludes Cloudflare internal tables) ==="
+          npx --yes wrangler@4 d1 execute "$DB" --remote --command="SELECT COUNT(*) AS table_count FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%';"
           echo "=== Key record counts ==="
           npx --yes wrangler@4 d1 execute "$DB" --remote --command="SELECT COUNT(*) AS products FROM products;"
           npx --yes wrangler@4 d1 execute "$DB" --remote --command="SELECT COUNT(*) AS invoices FROM invoices;"

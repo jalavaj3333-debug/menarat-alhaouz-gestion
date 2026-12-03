@@ -33,10 +33,11 @@ jobs:
       - name: Validate backup database integrity and contents
         run: |
           python3 - <<'PY'
+          import os
           import pathlib
           import sqlite3
 
-          path = pathlib.Path("backup/menarat-staging-${GITHUB_RUN_ID}.sql")
+          path = pathlib.Path("backup") / f"menarat-staging-{os.environ['GITHUB_RUN_ID']}.sql"
           sql = path.read_text(encoding="utf-8")
           if not sql.strip():
               raise SystemExit("Backup SQL file is empty.")

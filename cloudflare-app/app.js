@@ -546,6 +546,28 @@ $("downloadBackupBtn")?.addEventListener("click",async()=>{
  }catch(err){status.textContent="تعذر إنشاء النسخة: "+err.message;toast(err.message)}
  finally{button.disabled=false}
 });
+$("refreshAutomatedBackupBtn")?.addEventListener("click",async()=>{
+ const button=$("refreshAutomatedBackupBtn"),status=$("automatedBackupStatus"),link=$("backupRunLink");
+ button.disabled=true;status.textContent="جارٍ جلب آخر حالة من GitHub Actions…";link.hidden=true;
+ try{
+  const endpoint="https://api.github.com/repos/jalavaj3333-debug/menarat-alhaouz-gestion/actions/workflows/manual-d1-backup.yml/runs?branch=cloudflare-migration&per_page=1";
+  const response=await fetch(endpoint,{headers:{Accept:"application/vnd.github+json"},cache:"no-store"});
+  if(!response.ok)throw new Error(response.status===403?"وصلنا إلى حد طلبات GitHub المؤقت؛ حاول لاحقاً.":"تعذر قراءة حالة GitHub Actions ("+response.status+")");
+  const payload=await response.json(),run=payload.workflow_runs?.[0];
+  if(!run){status.textContent="ما كاين حتى تشغيل مسجل لهذا الـ workflow.";return}
+  const date=run.updated_at||run.created_at;
+  const stamp=date?new Date(date).toLocaleString("ar-MA"):"تاريخ غير متوفر";
+  let label="الحالة: "+(run.status||"غير معروفة");
+  if(run.status==="completed")label=run.conclusion==="success"?"آخر نسخة آلية ناجحة":"آخر تشغيل انتهى: "+(run.conclusion||"بدون نتيجة");
+  else if(run.status==="in_progress")label="النسخ الآلي قيد التنفيذ حالياً";
+  else if(run.status==="queued")label="النسخ الآلي في قائمة الانتظار";
+  status.textContent=label+" — "+stamp+" — Run #"+run.run_number;
+  if(typeof run.html_url==="string"&&run.html_url.startsWith("https://github.com/")){
+   link.href=run.html_url;link.hidden=false;
+  }
+ }catch(err){status.textContent="تعذر تحديث الحالة: "+err.message}
+ finally{button.disabled=false}
+});
 $("markAllNotificationsRead")?.addEventListener("click",()=>{const stored=readNotificationState();for(const item of buildNotifications())if(!stored.read.includes(item.id))stored.read.push(item.id);saveNotificationState(stored);renderNotifications();toast("تم تعليم جميع الإشعارات كمقروءة")});
 document.querySelectorAll("[data-notification-filter]").forEach(btn=>btn.addEventListener("click",()=>{notificationFilter=btn.dataset.notificationFilter;document.querySelectorAll("[data-notification-filter]").forEach(x=>x.classList.toggle("active",x===btn));renderNotifications()}));
 document.addEventListener("click",e=>{const notifRead=e.target.closest("[data-notification-read]");if(notifRead)updateNotificationState(notifRead.dataset.notificationRead,"read");const notifDismiss=e.target.closest("[data-notification-dismiss]");if(notifDismiss)updateNotificationState(notifDismiss.dataset.notificationDismiss,"dismiss");const notifGo=e.target.closest("[data-notification-go]");if(notifGo){const item=buildNotifications().find(x=>x.action===notifGo.dataset.notificationGo&&x.id);if(item)updateNotificationState(item.id,"read");go(notifGo.dataset.notificationGo)}const customerEdit=e.target.closest("[data-edit-customer]");if(customerEdit)editCustomer(customerEdit.dataset.editCustomer);const employeeEdit=e.target.closest("[data-edit-employee]");if(employeeEdit)editNamed("employees",employeeEdit.dataset.editEmployee);const supplierEdit=e.target.closest("[data-edit-supplier]");if(supplierEdit)editNamed("suppliers",supplierEdit.dataset.editSupplier);const pay=e.target.closest("[data-debt-pay]");if(pay)addDebtPayment(pay.dataset.debtPay);const debt=e.target.closest("[data-debt-delete]");if(debt)deleteDebt(debt.dataset.debtDelete);const invoicePrint=e.target.closest("[data-print-invoice]");if(invoicePrint)printInvoice(invoicePrint.dataset.printInvoice);const invoiceEdit=e.target.closest("[data-edit-invoice]");if(invoiceEdit)editInvoice(invoiceEdit.dataset.editInvoice);const invoiceDelete=e.target.closest("[data-delete-invoice]");if(invoiceDelete)deleteInvoice(invoiceDelete.dataset.deleteInvoice);const expense=e.target.closest("[data-delete-expense]");if(expense)deleteExpense(expense.dataset.deleteExpense);const cash=e.target.closest("[data-delete-cash]");if(cash)deleteCashMovement(cash.dataset.deleteCash);const b=e.target.closest("[data-go]");if(b)go(b.dataset.go);const edit=e.target.closest("[data-edit-product]");if(edit)editProduct(edit.dataset.editProduct);const del=e.target.closest("[data-delete]");if(del)deleteItem(del)});
